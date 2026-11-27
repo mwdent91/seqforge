@@ -1,0 +1,26 @@
+name,sequence,note
+T7,TAATACGACTCACTATAGGG,T7 promoter forward sequencing primer.
+T7 term,GCTAGTTATTGCTCAGCGG,T7 terminator reverse sequencing primer.
+T3,ATTAACCCTCACTAAAGGGA,T3 promoter forward sequencing primer.
+SP6,ATTTAGGTGACACTATAG,SP6 promoter forward sequencing primer.
+M13 fwd -20,GTAAAACGACGGCCAGT,M13/pUC forward sequencing primer (-20).
+M13 fwd -40,GTTTTCCCAGTCACGAC,M13/pUC forward sequencing primer (-40).
+M13 fwd -47,CGCCAGGGTTTTCCCAGTCACGAC,M13/pUC forward sequencing primer (-47).
+M13 rev,CAGGAAACAGCTATGAC,M13/pUC reverse sequencing primer.
+M13 rev -48,AGCGGATAACAATTTCACACAGGA,M13/pUC reverse sequencing primer (-48).
+pGEX 5',GGGCTGGCAAGCCACGTTTGGTG,pGEX vectors: forward primer upstream of the GST fusion site.
+pGEX 3',CCGGGAGCTGCATGTGTCAGAGG,pGEX vectors: reverse primer downstream of the cloning site.
+CMV fwd,CGCAAATGGGCGGTAGGCGTG,CMV promoter forward primer (pcDNA, pCMV and similar).
+BGH rev,TAGAAGGCACAGTCGAGG,Bovine growth hormone polyA reverse primer (pcDNA and similar).
+SV40pA rev,GAAATTTGTGATGCTATTGC,SV40 polyA reverse primer.
+EGFP-N,CGTCGCCGTCCAGCTCGACCAG,EGFP reverse primer (N-terminal fusions; reads back into the vector).
+EGFP-C,CATGGTCCTGCTGGAGTTCGTG,EGFP forward primer (C-terminal fusions; reads on from the tag).
+U6 fwd,GAGGGCCTATTTCCCATGATT,Human U6 promoter forward primer (sgRNA/shRNA vectors).
+EF1a fwd,TCAAGCCTCAGACAGTGGTTC,EF-1 alpha promoter forward primer.
+pBAD fwd,ATGCCATAGCATTTTTATCC,pBAD vectors: forward primer in the araBAD promoter.
+pBAD rev,GATTTAATCTGTATCAGG,pBAD vectors: reverse primer downstream of the cloning site.
+5' AOX1,GACTGGTTCCAATTGACAAGC,Pichia pastoris AOX1 promoter forward primer.
+3' AOX1,GCAAATGGCATTCTGACATCC,Pichia pastoris AOX1 terminator reverse primer.
+LKO.1 5',GACTATCATATGCTTACCGT,pLKO.1 sequencing primer upstream of the shRNA.
+pJET fwd,CGACTCACTATAGGGAGAGCGGC,pJET1.2 forward sequencing primer.
+pJET rev,AAGAACATCGATTTTCCATGGCAG,pJET1.2 reverse sequencing primer.

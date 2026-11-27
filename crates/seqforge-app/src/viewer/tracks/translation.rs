@@ -15,7 +15,8 @@ pub(crate) struct TranslationTrack;
 
 impl Track for TranslationTrack {
     fn block_height(&self, ctx: &BlockCtx) -> f32 {
-        ctx.trans_cache.map_or(0, |c| c.frame_band_rows()) as f32 * ctx.style.aa_row_h
+        ctx.trans_cache.map_or(0, |c| c.frame_band_rows()) as f32
+            * (ctx.style.aa_row_h + ctx.style.track_gap)
     }
 
     fn hit_rects(&self, ctx: &BlockCtx, geom: &BlockGeom, hits: &mut Vec<(Rect, Hit)>) {
@@ -31,7 +32,7 @@ impl Track for TranslationTrack {
         let trans_y = geom.y0;
 
         for (lane_i, lane) in tc.frame_lanes.iter().enumerate() {
-            let lane_y = trans_y + lane_i as f32 * aa_row_h;
+            let lane_y = trans_y + lane_i as f32 * (aa_row_h + style.track_gap);
             // ORF-run click targets (each visible segment maps to the full ORF
             // for "Annotate as CDS").
             for &(rs, re) in &lane.orf_runs {
@@ -47,6 +48,21 @@ impl Track for TranslationTrack {
                             end: re,
                             strand: lane.strand,
                         }),
+                    ));
+                }
+            }
+            // The whole lane, for "select the whole translation" (under the codon cells,
+            // which `find_hit` tells apart by variant).
+            if let (Some(first), Some(last)) = (lane.glyphs.first(), lane.glyphs.last()) {
+                let whole = first.pos.saturating_sub(1)..(last.pos + 2).min(ctx.seq_len);
+                let vis_s = whole.start.max(block_start);
+                let vis_e = whole.end.min(block_end);
+                if vis_s < vis_e {
+                    let sx = seq_x0 + (vis_s - block_start) as f32 * char_width;
+                    let sw = (vis_e - vis_s) as f32 * char_width;
+                    hits.push((
+                        Rect::from_min_size(Pos2::new(sx, lane_y), Vec2::new(sw, aa_row_h)),
+                        Hit::Lane(whole),
                     ));
                 }
             }
@@ -85,7 +101,7 @@ impl Track for TranslationTrack {
             .map(|s| s.ordered());
 
         for (lane_i, lane) in tc.frame_lanes.iter().enumerate() {
-            let lane_y = trans_y + lane_i as f32 * aa_row_h;
+            let lane_y = trans_y + lane_i as f32 * (aa_row_h + style.track_gap);
             // ORF wash behind the lane.
             if show_orfs {
                 for &(rs, re) in &lane.orf_runs {
@@ -97,7 +113,7 @@ impl Track for TranslationTrack {
                         painter.rect_filled(
                             Rect::from_min_size(Pos2::new(sx, lane_y), Vec2::new(sw, aa_row_h)),
                             0.0,
-                            style.orf_wash,
+                            style.orf_wash(lane.strand),
                         );
                     }
                 }

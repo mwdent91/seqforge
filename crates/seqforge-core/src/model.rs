@@ -65,6 +65,35 @@ macro_rules! id_newtype {
 id_newtype!(BufferId);
 id_newtype!(ViewId);
 id_newtype!(RecipeId);
+// An open alignment document (a `.sfaln` tab).
+id_newtype!(AlignId);
+
+/// A rectangular selection in an alignment: rows `first_row..=last_row`, columns
+/// `start..end` (0-based, half-open).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlignSelection {
+    pub first_row: usize,
+    pub last_row: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+impl AlignSelection {
+    /// Whether the cell at (`row`, `col`) is inside.
+    pub fn contains(&self, row: usize, col: usize) -> bool {
+        (self.first_row..=self.last_row).contains(&row) && (self.start..self.end).contains(&col)
+    }
+
+    /// How many rows are selected.
+    pub fn rows(&self) -> usize {
+        self.last_row + 1 - self.first_row
+    }
+
+    /// How many columns are selected.
+    pub fn columns(&self) -> usize {
+        self.end - self.start
+    }
+}
 
 // ── Buffer ───────────────────────────────────────────────────────────────────
 
@@ -84,6 +113,9 @@ id_newtype!(RecipeId);
 pub struct Buffer {
     pub name: String,
     pub source_path: Option<PathBuf>,
+    /// Nucleotides or amino acids; fixed for the life of the buffer.
+    #[serde(default)]
+    pub molecule: crate::Molecule,
     /// Raw ASCII bytes. Becomes a `Rope` in Tier 3b.
     pub text: Vec<u8>,
     pub topology: Topology,
@@ -119,12 +151,19 @@ impl Buffer {
         Self {
             name,
             source_path,
+            molecule: crate::Molecule::Dna,
             text,
             topology,
             version: 0,
             dirty: false,
             loaded_hash: None,
         }
+    }
+
+    /// The same buffer, as `molecule`.
+    pub fn with_molecule(mut self, molecule: crate::Molecule) -> Self {
+        self.molecule = molecule;
+        self
     }
 
     pub fn len(&self) -> usize {
@@ -176,6 +215,11 @@ pub struct Annotations {
     /// `next_id` — `PrimerId` is a distinct newtype from `FeatureId`.
     #[serde(skip)]
     next_primer_id: u64,
+    /// This document's own look (a TOML patch over the app settings), kept with the
+    /// annotations so a save writes it back into the `.sfdna` / `.sfpro` file.
+    /// `None` = follow the app's settings.
+    #[serde(default)]
+    pub look: Option<String>,
 }
 
 impl Annotations {
@@ -499,6 +543,13 @@ impl Selection {
         }
     }
 
+    /// The `(start, end)` of a selected stretch that does not cross the origin; `None` for a caret
+    /// or a selection that wraps (whose `ordered` bounds are the stretch it leaves out, so editing
+    /// them would change the wrong bases).
+    pub fn linear_range(self) -> Option<(usize, usize)> {
+        (!self.is_cursor() && !self.wrap).then(|| self.ordered())
+    }
+
     /// Returns `(start, end)` in ascending order regardless of drag direction.
     /// Bounds-only — for a wrapping selection this is the interval the region is
     /// the **complement** of, not the region itself; use [`Selection::to_span`]
@@ -520,10 +571,13 @@ impl Selection {
                 wrap: true,
             };
         }
+        let wrap = span.wraps(len);
         Selection {
             anchor: span.start,
-            focus: span.end(len),
-            wrap: span.wraps(len),
+            // A span that stops exactly at the end of the sequence ends *at* `len`;
+            // reducing it mod `len` would make it end at 0 and select the rest.
+            focus: if wrap { span.end(len) } else { span.start + span.len },
+            wrap,
         }
     }
 
@@ -600,6 +654,20 @@ pub enum ViewSelection {
     Primer(PrimerId),
     /// A restriction cut site; `range` == the recognition span.
     CutSite { key: CutSiteKey, range: Selection },
+    /// The stretch from one restriction cut to another — a fragment, made by
+    /// shift-selecting two cut sites (on the sequence or in the Enzymes pane).
+    /// `range` is the **top**-strand span between the two top-strand cuts (what
+    /// editing, copy and the highlight read); `bottom` is the **bottom**-strand span
+    /// between the two bottom-strand cuts. Where the enzymes leave overhangs the two
+    /// differ — the selection looks uneven on purpose, so that copying the bottom
+    /// strand gives exactly the fragment's other strand. `from` is the cut the
+    /// selection was anchored on, `to` the one it was extended to.
+    CutFragment {
+        from: CutSiteKey,
+        to: CutSiteKey,
+        range: Selection,
+        bottom: (usize, usize),
+    },
     /// An ordered PCR primer pair (Primers Phase 3.1b; extends ROADMAP decision
     /// 20). Bounded — **not** a general multi-select (that stays deferred to the
     /// assembly cart). `range` == the amplicon span (fwd 5'-anchor → rev
@@ -620,8 +688,83 @@ impl ViewSelection {
             ViewSelection::Text(s)
             | ViewSelection::Feature { range: s, .. }
             | ViewSelection::CutSite { range: s, .. }
+            | ViewSelection::CutFragment { range: s, .. }
             | ViewSelection::PrimerPair { range: s, .. } => Some(*s),
             ViewSelection::Primer(_) | ViewSelection::None => None,
+        }
+    }
+
+    /// Select from cut `a` to cut `b`: the fragment between them, strand by strand.
+    /// The top strand runs between the two top-strand cuts and the bottom strand
+    /// between the two bottom-strand cuts (see [`ViewSelection::CutFragment`]); `a`
+    /// is the anchor. The cuts may be given in either order, and the span is the
+    /// linear one (not across the origin of a circular molecule). Two cuts of the
+    /// same site are just that site.
+    pub fn cut_fragment(a: &CutSite, b: &CutSite, seq_len: usize) -> ViewSelection {
+        let key = |s: &CutSite| CutSiteKey {
+            enzyme: s.enzyme.clone(),
+            recognition_start: s.recognition.start,
+        };
+        if key(a) == key(b) {
+            return ViewSelection::CutSite {
+                key: key(a),
+                range: Selection::from_span(a.recognition, seq_len),
+            };
+        }
+        let (lo, hi) = if (a.cut_pos, a.bottom_cut_pos) <= (b.cut_pos, b.bottom_cut_pos) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        ViewSelection::CutFragment {
+            from: key(a),
+            to: key(b),
+            range: Selection::range(lo.cut_pos, hi.cut_pos),
+            bottom: (
+                lo.bottom_cut_pos.min(hi.bottom_cut_pos),
+                lo.bottom_cut_pos.max(hi.bottom_cut_pos),
+            ),
+        }
+    }
+
+    /// The cut sites this selection stands on: one for a cut site, two for a cut
+    /// fragment (anchor first), none otherwise. The Enzymes pane highlights them.
+    pub fn selected_cut_sites(&self) -> Vec<&CutSiteKey> {
+        match self {
+            ViewSelection::CutSite { key, .. } => vec![key],
+            ViewSelection::CutFragment { from, to, .. } => vec![from, to],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The cut a shift-click extends from: the selected cut site, or the anchor of
+    /// a cut fragment.
+    pub fn cut_anchor(&self) -> Option<&CutSiteKey> {
+        match self {
+            ViewSelection::CutSite { key, .. } => Some(key),
+            ViewSelection::CutFragment { from, .. } => Some(from),
+            _ => None,
+        }
+    }
+
+    /// The bottom-strand span of a cut fragment (`None` for every other selection,
+    /// whose two strands cover the same bases).
+    pub fn bottom_range(&self) -> Option<(usize, usize)> {
+        match self {
+            ViewSelection::CutFragment { bottom, .. } => Some(*bottom),
+            _ => None,
+        }
+    }
+
+    /// The `(start, end)` a **copy** of this selection reads: the ordered text
+    /// range, except that copying the *bottom* strand (`reverse`) of a cut fragment
+    /// reads the bottom-strand span, so it yields exactly the fragment's other
+    /// strand. `None` for a caret or no range.
+    pub fn copy_extent(&self, reverse: bool) -> Option<(usize, usize)> {
+        let range = self.text_range().filter(|s| !s.is_cursor())?;
+        match (reverse, self.bottom_range()) {
+            (true, Some(b)) => Some(b),
+            _ => Some(range.ordered()),
         }
     }
 
@@ -674,6 +817,7 @@ impl ViewSelection {
             ViewSelection::Primer(id) => DeleteIntent::Primer(*id),
             ViewSelection::Text(_)
             | ViewSelection::CutSite { .. }
+            | ViewSelection::CutFragment { .. }
             | ViewSelection::PrimerPair { .. }
             | ViewSelection::None => DeleteIntent::Sequence,
         }
@@ -723,6 +867,14 @@ pub struct View {
     pub methyl_states: Vec<MethylState>,
     #[serde(skip)]
     pub active_enzymes: Vec<String>,
+    /// An enzyme query (a preset keyword like `unique`) waiting to be resolved
+    /// against this view's sequence — set when a new view opens with a *preset*
+    /// as the user's default enzyme set, which depends on the molecule. Resolved
+    /// into `active_enzymes` at the first read (`rescan_if_stale`) or the first
+    /// enzyme verb, whichever comes first. A default that is a plain list of
+    /// names is seeded straight into `active_enzymes` instead.
+    #[serde(skip)]
+    pub pending_enzyme_query: Option<String>,
     /// Which host methylation systems are active for this view's cut-site
     /// verdicts. Default Dam+Dcm on matches standard *E. coli* plasmid DNA.
     #[serde(default)]
@@ -760,6 +912,7 @@ impl View {
             cut_sites: Vec::new(),
             methyl_states: Vec::new(),
             active_enzymes: Vec::new(),
+            pending_enzyme_query: None,
             methylation: MethylContext::default(),
             visible_range: None,
             results_version: None,
@@ -774,7 +927,8 @@ impl View {
     /// an empty result is not proof of freshness. Consumers call this before
     /// reading; `rescan_if_stale` acts on it.
     pub fn cut_sites_stale(&self, version: u64) -> bool {
-        !self.active_enzymes.is_empty() && self.results_version != Some(version)
+        self.pending_enzyme_query.is_some()
+            || (!self.active_enzymes.is_empty() && self.results_version != Some(version))
     }
 
     /// Whether `search_hits` are stale for `version`. The query is not retained,
@@ -798,6 +952,7 @@ impl View {
         self.cut_sites.clear();
         self.methyl_states.clear();
         self.active_enzymes.clear();
+        self.pending_enzyme_query = None;
         self.results_version = None;
         self.search_version = None;
     }
@@ -851,6 +1006,15 @@ mod tests {
         assert!(span.contains(18, 20));
         assert!(span.contains(2, 20));
         assert!(!span.contains(10, 20));
+    }
+
+    #[test]
+    fn a_span_ending_at_the_end_of_the_sequence_selects_just_itself() {
+        // A feature that runs to the last residue (a C-terminal tag, say).
+        let tail = Span::new(16, 4);
+        let sel = Selection::from_span(tail, 20);
+        assert_eq!((sel.anchor, sel.focus, sel.wrap), (16, 20, false));
+        assert_eq!(sel.to_span(20), tail);
     }
 
     #[test]
@@ -1207,5 +1371,107 @@ mod tests {
         let ann = Annotations::from_parts(vec![], vec![unnamed(), primer("kept"), unnamed()]);
         let names: Vec<_> = ann.primers().map(|p| p.name.clone()).collect();
         assert_eq!(names, vec!["Primer 1", "kept", "Primer 2"]);
+    }
+
+    // ── Cut-to-cut selection ──────────────────────────────────────────────
+
+    fn site(enzyme: &str, start: usize, cut: usize, bottom: usize) -> CutSite {
+        CutSite {
+            enzyme: enzyme.into(),
+            pattern: String::new(),
+            recognition: Span::new(start, 6),
+            cut_pos: cut,
+            bottom_cut_pos: bottom,
+        }
+    }
+
+    #[test]
+    fn a_cut_fragment_runs_between_the_cuts_strand_by_strand() {
+        // Two 5'-overhang cutters (bottom cut 4 to the right of the top cut).
+        let eco = site("EcoRI", 10, 11, 15);
+        let hind = site("HindIII", 40, 41, 45);
+        let ViewSelection::CutFragment {
+            from,
+            to,
+            range,
+            bottom,
+        } = ViewSelection::cut_fragment(&eco, &hind, 100)
+        else {
+            panic!("two different cuts make a fragment")
+        };
+        assert_eq!(
+            (from.enzyme.as_str(), to.enzyme.as_str()),
+            ("EcoRI", "HindIII")
+        );
+        assert_eq!(range.ordered(), (11, 41), "top strand: top cut to top cut");
+        assert_eq!(bottom, (15, 45), "bottom strand: bottom cut to bottom cut");
+
+        // The order the two are given in only decides the anchor.
+        let ViewSelection::CutFragment {
+            from,
+            range,
+            bottom,
+            ..
+        } = ViewSelection::cut_fragment(&hind, &eco, 100)
+        else {
+            panic!()
+        };
+        assert_eq!(from.enzyme, "HindIII", "the first one given is the anchor");
+        assert_eq!((range.ordered(), bottom), ((11, 41), (15, 45)));
+    }
+
+    #[test]
+    fn three_prime_overhang_cutters_give_a_bottom_span_left_of_the_top() {
+        // PstI-like: the bottom cut lies 4 to the *left* of the top cut.
+        let a = site("PstI", 10, 15, 11);
+        let b = site("SphI", 40, 45, 41);
+        let sel = ViewSelection::cut_fragment(&a, &b, 100);
+        assert_eq!(sel.text_range().unwrap().ordered(), (15, 45));
+        assert_eq!(sel.bottom_range(), Some((11, 41)));
+    }
+
+    #[test]
+    fn copying_the_bottom_strand_of_a_fragment_reads_the_bottom_span() {
+        let eco = site("EcoRI", 10, 11, 15);
+        let hind = site("HindIII", 40, 41, 45);
+        let frag = ViewSelection::cut_fragment(&eco, &hind, 100);
+        assert_eq!(frag.copy_extent(false), Some((11, 41)));
+        assert_eq!(
+            frag.copy_extent(true),
+            Some((15, 45)),
+            "the exact other strand"
+        );
+        // Every other selection has one extent for both strands.
+        let text = ViewSelection::Text(Selection::range(3, 9));
+        assert_eq!(text.copy_extent(false), Some((3, 9)));
+        assert_eq!(text.copy_extent(true), Some((3, 9)));
+        assert_eq!(
+            ViewSelection::Text(Selection::cursor(3)).copy_extent(false),
+            None
+        );
+        assert_eq!(ViewSelection::None.copy_extent(true), None);
+        assert_eq!(text.bottom_range(), None);
+    }
+
+    #[test]
+    fn one_cut_site_twice_is_just_that_site_and_the_anchor_is_reported() {
+        let eco = site("EcoRI", 10, 11, 15);
+        let one = ViewSelection::cut_fragment(&eco, &eco, 100);
+        assert!(matches!(one, ViewSelection::CutSite { .. }));
+        assert_eq!(one.cut_anchor().map(|k| k.enzyme.as_str()), Some("EcoRI"));
+        assert_eq!(one.selected_cut_sites().len(), 1);
+
+        let hind = site("HindIII", 40, 41, 45);
+        let frag = ViewSelection::cut_fragment(&eco, &hind, 100);
+        assert_eq!(frag.cut_anchor().map(|k| k.enzyme.as_str()), Some("EcoRI"));
+        let both: Vec<_> = frag
+            .selected_cut_sites()
+            .iter()
+            .map(|k| k.enzyme.clone())
+            .collect();
+        assert_eq!(both, ["EcoRI", "HindIII"]);
+        assert!(ViewSelection::None.cut_anchor().is_none());
+        // A fragment is a sequence selection for Delete, like a plain range.
+        assert_eq!(frag.delete_intent(), DeleteIntent::Sequence);
     }
 }

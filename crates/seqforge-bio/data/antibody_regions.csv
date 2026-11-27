@@ -1,0 +1,8 @@
+id,class,scheme,chain,spec,note
+protein-a,Binding site,eu,H,I253 S254 H310 Q311 N434 H435 Y436,Staphylococcal Protein A contacts the Fc at the CH2-CH3 interface (H435R abolishes it)
+fcrn,Receptor binding,eu,H,M252 I253 S254 T256 H310 Q311 M428 H433 N434 H435 Y436,FcRn binds the CH2-CH3 interface at acidic pH; I253 H310 and H435 are the key residues (YTE and LS act here)
+fcgr-lower-hinge,Receptor binding,eu,H,233-239,Lower hinge and the start of CH2: contacts all Fc-gamma receptors (LALA acts here)
+fcgr-ch2,Receptor binding,eu,H,D265 S267 E269 D270 S298 A327 L328 P329 A330 P331 I332,CH2 residues that contact Fc-gamma receptors with the lower hinge
+c1q,Binding site,eu,H,D270 K322 P329 P331 K326 E333,C1q binding site on CH2 (complement activation)
+n297-glycan,Glycosylation,eu,H,N[^P][ST]@297-299,The conserved N-glycosylation sequon of CH2; the glycan is needed for Fc-gamma receptor binding
+hinge-cys,Disulfide,eu,H,C226 C229,Inter-heavy-chain disulfides of the IgG1 hinge

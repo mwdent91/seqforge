@@ -1,0 +1,18 @@
+id,class,motif,note
+glyc-NXST,N-glycosylation,N[^P][ST],N-X-Ser/Thr (X not Pro) is an N-glycosylation sequon.
+glyc-NXC,N-glycosylation,N[^P]C,N-X-Cys is a weak N-glycosylation sequon.
+integrin-RGD,Cell attachment,RGD,Arg-Gly-Asp binds integrins.
+er-KDEL,Localization,KDEL$,A C-terminal KDEL retains a protein in the ER.
+er-HDEL,Localization,HDEL$,A C-terminal HDEL retains a protein in the ER.
+myristoyl-MG,Lipidation,^MG,An N-terminal Met-Gly can be N-myristoylated.
+caax,Lipidation,C[^D][^D]X$,A C-terminal CaaX box can be prenylated.
+furin,Cleavage,R[^P][KR]R,The furin cleavage consensus R-X-K/R-R.
+tev,Cleavage,ENLYFQ[GS],A TEV protease site (cuts between Q and G/S).
+thrombin,Cleavage,LVPRGS,A thrombin site (cuts between R and G).
+enterokinase,Cleavage,DDDDK,An enterokinase site (cuts after K).
+his-tag,Tag,HHHHHH,A polyhistidine tag.
+flag-tag,Tag,DYKDDDDK,A FLAG tag.
+ha-tag,Tag,YPYDVPDYA,An HA tag.
+myc-tag,Tag,EQKLISEEDL,A Myc tag.
+strep-tag,Tag,WSHPQFEK,A Strep-tag II.
+v5-tag,Tag,GKPIPNPLLGLDST,A V5 tag.

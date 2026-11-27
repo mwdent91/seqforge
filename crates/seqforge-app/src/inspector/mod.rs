@@ -3,7 +3,8 @@
 //! (`plans/primers.md` "Panels / Inspector", ROADMAP decisions 10 + 15).
 //!
 //! Horizontal sub-tabs (**Primers · Cut sites · Features**) each render a
-//! noun-collection table. Editing is
+//! noun-collection table. A **protein** has no enzymes or primers: it shows
+//! **Features · Properties · Antibody Properties · Motifs** (the protein's weight, charge, composition…). Editing is
 //! **inline-in-pane** (decision 15), not a launcher→center-modal: the selected
 //! Features/Primers row expands to a read-only viewer, and an edit gesture (Edit
 //! button / double-click) drops it into an inline field editor backed by a
@@ -21,7 +22,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use seqforge_core::{
+use seqforge_core::{AlignId, 
     CutSite, CutSiteKey, FeatureId, MethylContext, MethylState, PrimerId, PrimerInfo, Span, ViewId,
 };
 
@@ -32,10 +33,24 @@ use seqforge_session::Workspace;
 
 mod cutsite;
 mod feature;
+mod antibody;
+mod liabilities;
+mod motifs;
+mod regions;
+mod mutations;
 mod primer;
+mod primer_dialog;
+mod bulk_delete;
+mod properties;
 mod row;
+
 use feature::*;
 use primer::*;
+pub(crate) use primer_dialog::{PrimerDialog, PrimerMode};
+pub(crate) use bulk_delete::{BulkDeleteDialog, BulkKind};
+
+/// The alignment in front and what draws its pane (see [`InspectorState::show`]).
+pub type AlignmentPane<'a> = (AlignId, &'a mut dyn FnMut(&mut egui::Ui, &mut Vec<PendingCommand>));
 
 /// Which noun-collection the pane is showing. Default tab order (decision 15):
 /// Features · Enzymes · Primers.
@@ -46,6 +61,14 @@ enum InspectorTab {
     /// Enzyme query + grouped cut sites (labelled "Enzymes" — 1.5b).
     CutSites,
     Primers,
+    /// A protein's calculated properties (proteins only).
+    Properties,
+    /// An antibody's germline, CDRs, liabilities and mutations (proteins only).
+    Antibody,
+    /// The motifs of the motif table found in a protein (proteins only).
+    Motifs,
+    /// The alignment whose tab is in front: its scores, display settings and consensus.
+    Alignment,
 }
 
 /// The active view's selected *object*, projected from `ViewSelection` (decision
@@ -53,7 +76,7 @@ enum InspectorTab {
 /// were mutually-exclusive projections of the one selection. Each tab derives its
 /// row highlight from this; drives follow-selection (`inspector_tab`).
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum SelectedNoun {
+pub(crate) enum SelectedNoun {
     Feature(FeatureId),
     Primer(PrimerId),
     /// A PCR primer pair (Phase 3.1b) — drives the Primers tab's Run-PCR banner.
@@ -62,6 +85,8 @@ pub(super) enum SelectedNoun {
         rev: PrimerId,
     },
     CutSite(CutSiteKey),
+    /// A fragment from one cut site to another (shift-selected): both highlight.
+    CutFragment(CutSiteKey, CutSiteKey),
 }
 
 impl SelectedNoun {
@@ -70,7 +95,7 @@ impl SelectedNoun {
         match self {
             SelectedNoun::Feature(_) => InspectorTab::Features,
             SelectedNoun::Primer(_) | SelectedNoun::PrimerPair { .. } => InspectorTab::Primers,
-            SelectedNoun::CutSite(_) => InspectorTab::CutSites,
+            SelectedNoun::CutSite(_) | SelectedNoun::CutFragment(..) => InspectorTab::CutSites,
         }
     }
 }
@@ -80,6 +105,29 @@ struct PrimerCache {
     view: ViewId,
     version: u64,
     primers: Vec<PrimerInfo>,
+}
+
+/// What a Properties calculation was for, so it is redone only when one of these changes.
+#[derive(Debug, Clone, PartialEq)]
+struct PropsKey {
+    view: ViewId,
+    version: u64,
+    selection: Option<(usize, usize)>,
+    scale: String,
+    ph: u64,
+    monoisotopic: bool,
+}
+
+/// The Properties tab's last result: the whole protein and the selection.
+struct PropsCache {
+    key: PropsKey,
+    result: Result<
+        (
+            seqforge_core::ProteinPropsInfo,
+            Option<seqforge_core::ProteinPropsInfo>,
+        ),
+        String,
+    >,
 }
 
 /// Singleton Inspector state. The active sub-tab + memoized/collected rows for
@@ -116,6 +164,8 @@ pub struct InspectorState {
     /// template slice, captured each frame — seeds create-from-selection for a new
     /// primer. `None` when there's no range selection (a bare cursor / nothing).
     selection_seed: Option<(Range<usize>, String)>,
+    /// The alignment whose tab is in front, as of the last frame (see [`Self::show`]).
+    alignment: Option<AlignId>,
     /// A unique default primer name for the next create (decision 9), captured
     /// each frame from `Annotations::suggest_primer_name()`.
     suggested_primer_name: String,
@@ -125,6 +175,10 @@ pub struct InspectorState {
     enzyme_expanded: HashSet<String>,
     /// One-shot: grab keyboard focus for the enzyme query next frame (set by ⌘E).
     focus_enzyme_query: bool,
+    /// Cut-sites tab: the "Save list…" name row is open.
+    saving_list: bool,
+    /// Cut-sites tab: the name typed for the list being saved.
+    new_list_name: String,
     /// The active view's primer map-overlay display (mirrored for the header
     /// toggles; source of truth stays on the `SequenceView`).
     primer_display: PrimerDisplay,
@@ -132,9 +186,59 @@ pub struct InspectorState {
     /// header toggles; source of truth stays on the `SequenceView`).
     feature_visibility: crate::viewer::FeatureVisibility,
     has_view: bool,
+    /// The active document is a protein: no Enzymes or Primers tabs, a Properties tab.
+    protein: bool,
+    /// The Properties options (Settings → Protein), set by the app each frame.
+    props_settings: seqforge_session::settings::PropertiesSettings,
+    /// A pH picked in the tab, over the setting's.
+    ph_override: Option<f64>,
+    props: Option<PropsCache>,
+    /// The Liabilities options (Settings → Protein), set by the app each frame.
+    liab_settings: seqforge_session::settings::LiabilitySettings,
+    liab: crate::background::Latest<liabilities::LiabKey, Result<(String, Vec<seqforge_core::LiabilityInfo>), String>>,
+    /// What the Liabilities tab wants now (its answer may still be on its way) and the answer
+    /// generation its selection was made against.
+    liab_want: Option<liabilities::LiabKey>,
+    liab_gen: u64,
+    /// The Liabilities tab's own filters and selected row.
+    liab_class: Option<String>,
+    liab_min: usize,
+    liab_selected: Option<(usize, usize, String)>,
+    /// The Mutations tab: its last calculation, the germline switch and the selected row.
+    mutations: crate::background::Latest<mutations::MutKey, Result<seqforge_session::mutations::Found, String>>,
+    mut_want: Option<mutations::MutKey>,
+    mut_gen: u64,
+    mut_germline: bool,
+    mut_selected: Option<usize>,
+    /// The Regions section of the Antibody tab: the last scan, and the selected row.
+    regions: crate::background::Latest<regions::RegionKey, Result<Vec<seqforge_core::RegionInfo>, String>>,
+    region_want: Option<regions::RegionKey>,
+    region_gen: u64,
+    /// The region row whose residues are the selection: (rule, region start, selection start, end).
+    region_selected: Option<(String, usize, usize, usize)>,
+    /// The CDR definition (Settings → Protein), set by the app each frame, and the CDRs under it.
+    antibody_settings: seqforge_session::settings::AntibodySettings,
+    cdrs: crate::background::Latest<antibody::CdrKey, Result<(String, Vec<seqforge_core::CdrDomainInfo>), String>>,
+    cdr_want: Option<antibody::CdrKey>,
+    cdr_gen: u64,
+    /// The selected CDR: its domain's position and its start.
+    cdr_selected: Option<(usize, usize)>,
+    /// The Motifs options (Settings → Protein), set by the app each frame, the last scan, and the
+    /// tab's own filter and selected row.
+    motif_settings: seqforge_session::settings::MotifSettings,
+    motifs: Option<(motifs::MotifKey, Result<Vec<seqforge_core::MotifInfo>, String>)>,
+    motif_class: Option<String>,
+    motif_selected: Option<(usize, usize, String)>,
 }
 
 impl InspectorState {
+    /// Hand the pane the Properties options of the live settings.
+    pub fn set_properties_settings(&mut self, s: &seqforge_session::settings::PropertiesSettings) {
+        if self.props_settings != *s {
+            self.props_settings = s.clone();
+        }
+    }
+
     /// Rebuild the collections for the active view: primers version-gated
     /// (reuses `seqforge_bio::primer_infos` = the `ListPrimers`/CLI projection);
     /// features + cut-sites (cheap) + the panel selection every frame. Called
@@ -160,6 +264,8 @@ impl InspectorState {
                     // a spliced `Join` (`Feature::selection_span`).
                     span: f.selection_span(buf.text.len()),
                     strand: f.strand,
+                    color: f.custom_color(),
+                    note: f.note().unwrap_or_default().to_string(),
                 })
                 .collect();
             // Create-from-selection seed: a range selection + its template slice.
@@ -189,7 +295,19 @@ impl InspectorState {
                         .selected_cut_site()
                         .cloned()
                         .map(SelectedNoun::CutSite)
+                })
+                .or_else(|| match &v.selection {
+                    seqforge_core::ViewSelection::CutFragment { from, to, .. } => {
+                        Some(SelectedNoun::CutFragment(from.clone(), to.clone()))
+                    }
+                    _ => None,
                 });
+            // A protein's selected stretch (for the Properties tab's second column).
+            let prop_range = v
+                .selection
+                .text_range()
+                .filter(|s| !s.is_cursor())
+                .map(|s| s.ordered());
             (
                 buf.version,
                 selected,
@@ -200,6 +318,8 @@ impl InspectorState {
                 v.methylation,
                 selection_seed,
                 ann.suggest_primer_name(),
+                buf.molecule.is_protein(),
+                prop_range,
             )
         });
         let (
@@ -212,6 +332,8 @@ impl InspectorState {
             methylation,
             selection_seed,
             suggested_primer_name,
+            protein,
+            prop_range,
         ) = match snap {
             Ok(t) => t,
             Err(_) => {
@@ -222,6 +344,24 @@ impl InspectorState {
         self.selection_seed = selection_seed;
         self.suggested_primer_name = suggested_primer_name;
         self.has_view = true;
+        self.protein = protein;
+        if protein {
+            self.refresh_properties(workspace, view_id, version, prop_range);
+            let mode = seq_views.get(view_id).map(|sv| sv.numbering).unwrap_or_default();
+            let scheme = self.cdr_scheme(mode.liability_scheme());
+            self.refresh_liabilities(workspace, view_id, version, scheme);
+            self.refresh_cdrs(workspace, view_id, version, scheme);
+            self.refresh_mutations(workspace, view_id, version);
+            self.refresh_regions(workspace, view_id, version);
+            self.refresh_motifs(workspace, view_id, version);
+        } else {
+            self.props = None;
+            self.liab.clear();
+            self.mutations.clear();
+            self.regions.clear();
+            self.cdrs.clear();
+            self.motifs = None;
+        }
         self.features = features;
         self.cut_sites = cut_sites;
         self.methyl_states = methyl_states;
@@ -278,11 +418,62 @@ impl InspectorState {
         // Tm readout, so recomputed each frame the editor is open (no memo).
         if let Some(d) = &mut self.editing_primer {
             d.anneal_tm = draft_anneal_tm(d, workspace);
+            d.mismatches = primer::draft_mismatches(d, workspace);
         }
+    }
+
+    /// Redo the Properties calculation if the protein, the selection or the options changed.
+    fn refresh_properties(
+        &mut self,
+        workspace: &mut Workspace,
+        view: ViewId,
+        version: u64,
+        selection: Option<(usize, usize)>,
+    ) {
+        let s = &self.props_settings;
+        let ph = self.ph_override.unwrap_or(s.ph);
+        let key = PropsKey {
+            view,
+            version,
+            // The selection column is off, or there is none: no second calculation.
+            selection: selection.filter(|_| s.show_selection),
+            scale: s.pk_scale.clone(),
+            ph: ph.to_bits(),
+            monoisotopic: s.monoisotopic,
+        };
+        if self.props.as_ref().is_some_and(|c| c.key == key) {
+            return;
+        }
+        let result = workspace
+            .with_active_buffer(|_v, buf, _ann| {
+                seqforge_session::props::compute(
+                    &buf.text,
+                    key.selection.map(|r| r.0),
+                    key.selection.map(|r| r.1),
+                    Some(&key.scale),
+                    Some(ph),
+                    key.monoisotopic,
+                )
+            })
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()));
+        self.props = Some(PropsCache { key, result });
+    }
+
+    /// Numbering work is running or waiting to start (a repaint is wanted to collect it).
+    pub fn busy(&self) -> bool {
+        self.liab.busy() || self.mutations.busy() || self.cdrs.busy()
     }
 
     fn clear(&mut self) {
         self.has_view = false;
+        self.protein = false;
+        self.props = None;
+        self.liab.clear();
+        self.mutations.clear();
+        self.regions.clear();
+        self.cdrs.clear();
+        self.motifs = None;
         self.primer_cache = None;
         self.features.clear();
         self.cut_sites.clear();
@@ -295,7 +486,27 @@ impl InspectorState {
         self.selection_seed = None;
     }
 
-    fn primers(&self) -> &[PrimerInfo] {
+    /// The object the active view's selection projects to (tests read it).
+    #[cfg(test)]
+    pub(crate) fn selected_noun(&self) -> Option<&SelectedNoun> {
+        self.selected.as_ref()
+    }
+
+    /// What is typed in (or was chosen for) the Cut-sites pane's enzyme query: an
+    /// enzyme list, a preset keyword or a set's name.
+    pub(crate) fn enzyme_query(&self) -> &str {
+        &self.enzyme_query
+    }
+
+    /// Test hook: press the Primers tab's "Add primer" button.
+    #[cfg(test)]
+    pub(crate) fn press_add_primer(&mut self) -> Vec<PendingCommand> {
+        let mut pending = Vec::new();
+        self.begin_primer_create(&mut pending);
+        pending
+    }
+
+    pub(crate) fn primers(&self) -> &[PrimerInfo] {
         self.primer_cache
             .as_ref()
             .map_or(&[], |c| c.primers.as_slice())
@@ -329,6 +540,8 @@ impl InspectorState {
         strand: String,
         start: usize,
         end: usize,
+        color: Option<[u8; 3]>,
+        note: String,
         arm_delete: bool,
     ) {
         self.tab = InspectorTab::Features;
@@ -339,6 +552,8 @@ impl InspectorState {
             strand,
             start,
             end,
+            color,
+            note,
             needs_focus: true,
             confirm_delete: arm_delete,
         });
@@ -376,31 +591,106 @@ impl InspectorState {
             confirm_delete: arm_delete,
             qc_cache: None,
             anneal_tm: None,
+            mismatches: None,
             insert: Default::default(),
         });
     }
 
     /// Render the active sub-tab. Row interactions enqueue commands only
     /// (single-applier contract preserved).
-    pub fn show(&mut self, ui: &mut egui::Ui, pending: &mut Vec<PendingCommand>, theme: &Theme) {
+    /// `alignment` is the alignment whose tab is in front, with what draws its pane: when there is
+    /// one the pane has an **Alignment** tab beside the document's, and comes to it as the
+    /// alignment's tab does.
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        pending: &mut Vec<PendingCommand>,
+        theme: &Theme,
+        alignment: Option<AlignmentPane<'_>>,
+    ) {
+        let (align_id, mut align_draw) = match alignment {
+            Some((id, f)) => (Some(id), Some(f)),
+            None => (None, None),
+        };
+        // Follow the center: an alignment tab coming to the front brings its tab to the front;
+        // when it goes, so does the tab.
+        if align_id != self.alignment {
+            self.alignment = align_id;
+            if align_id.is_some() {
+                self.tab = InspectorTab::Alignment;
+            }
+        }
+        if align_id.is_none() && self.tab == InspectorTab::Alignment {
+            self.tab = if self.protein { InspectorTab::Properties } else { InspectorTab::Features };
+        }
         if !self.has_view {
-            ui.add_space(8.0);
-            ui.vertical_centered(|ui| ui.weak("No file open."));
+            match (&mut align_draw, align_id) {
+                (Some(draw), Some(_)) => {
+                    // Only an alignment is open: its tab alone.
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.0);
+                        let _ = ui.selectable_label(true, "Alignment");
+                    });
+                    ui.separator();
+                    draw(ui, pending);
+                }
+                _ => {
+                    ui.add_space(8.0);
+                    ui.vertical_centered(|ui| ui.weak("No file open."));
+                }
+            }
             return;
         }
 
+        // A protein has Features and Properties; a nucleotide document, Features,
+        // Enzymes and Primers.
+        let valid = if self.tab == InspectorTab::Alignment {
+            align_id.is_some()
+        } else if self.protein {
+            matches!(
+                self.tab,
+                InspectorTab::Features
+                    | InspectorTab::Properties
+                    | InspectorTab::Antibody
+                    | InspectorTab::Motifs
+            )
+        } else {
+            !matches!(
+                self.tab,
+                InspectorTab::Properties | InspectorTab::Antibody | InspectorTab::Motifs
+            )
+        };
+        if !valid {
+            self.tab = if self.protein {
+                InspectorTab::Properties
+            } else {
+                InspectorTab::Features
+            };
+        }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.add_space(6.0);
             self.tab_button(ui, InspectorTab::Features, "Features", self.features.len());
-            // "Enzymes" (the tab manages the enzyme set; count = active enzymes).
-            self.tab_button(
-                ui,
-                InspectorTab::CutSites,
-                "Enzymes",
-                self.active_enzymes.len(),
-            );
-            self.tab_button(ui, InspectorTab::Primers, "Primers", self.primers().len());
+            if self.protein {
+                self.tab_button(ui, InspectorTab::Properties, "Properties", 0);
+                let n = self.antibody_count();
+                self.tab_button(ui, InspectorTab::Antibody, "Antibody Properties", n);
+                let n = self.motif_count();
+                self.tab_button(ui, InspectorTab::Motifs, "Motifs", n);
+            } else {
+                // "Enzymes" (the tab manages the enzyme set; count = active enzymes).
+                self.tab_button(
+                    ui,
+                    InspectorTab::CutSites,
+                    "Enzymes",
+                    self.active_enzymes.len(),
+                );
+                self.tab_button(ui, InspectorTab::Primers, "Primers", self.primers().len());
+            }
+            if align_id.is_some() {
+                self.tab_button(ui, InspectorTab::Alignment, "Alignment", 0);
+            }
         });
         ui.separator();
 
@@ -433,6 +723,16 @@ impl InspectorState {
                     {
                         self.begin_primer_create(pending);
                     }
+                    if ui
+                        .add_enabled(
+                            !self.primers().is_empty(),
+                            egui::Button::new(format!("{} Delete\u{2026}", egui_phosphor::regular::TRASH)),
+                        )
+                        .on_hover_text("Pick several primers from a list and delete them together")
+                        .clicked()
+                    {
+                        pending.push((AppCommand::OpenBulkDelete(BulkKind::Primers), None));
+                    }
                 });
             });
             if changed {
@@ -448,7 +748,7 @@ impl InspectorState {
         if self.tab == InspectorTab::Features {
             let mut v = self.feature_visibility.clone();
             let mut changed = false;
-            let mut show_source = !v.hidden_kinds.contains(&seqforge_core::FeatureKind::Source);
+            let mut show_source = !v.hidden_kinds.contains("source");
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
                 changed |= ui.checkbox(&mut v.show_all, "Show on map").changed();
@@ -460,12 +760,24 @@ impl InspectorState {
                     .changed()
                 {
                     if show_source {
-                        v.hidden_kinds.remove(&seqforge_core::FeatureKind::Source);
+                        v.hidden_kinds.remove("source");
                     } else {
-                        v.hidden_kinds.insert(seqforge_core::FeatureKind::Source);
+                        v.hidden_kinds.insert("source".to_string());
                     }
                     changed = true;
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(
+                            !self.features.is_empty(),
+                            egui::Button::new(format!("{} Delete\u{2026}", egui_phosphor::regular::TRASH)),
+                        )
+                        .on_hover_text("Pick several features from a list and delete them together")
+                        .clicked()
+                    {
+                        pending.push((AppCommand::OpenBulkDelete(BulkKind::Features), None));
+                    }
+                });
             });
             if changed {
                 pending.push((AppCommand::SetFeatureVisibility(v), None));
@@ -477,6 +789,14 @@ impl InspectorState {
             InspectorTab::Primers => self.show_primers(ui, pending, theme),
             InspectorTab::CutSites => self.show_cutsites(ui, pending, theme),
             InspectorTab::Features => self.show_features(ui, pending, theme),
+            InspectorTab::Properties => self.show_properties(ui, pending),
+            InspectorTab::Antibody => self.show_antibody(ui, pending, theme),
+            InspectorTab::Motifs => self.show_motifs(ui, pending),
+            InspectorTab::Alignment => {
+                if let Some(draw) = align_draw.as_mut() {
+                    draw(ui, pending);
+                }
+            }
         }
     }
 
@@ -507,6 +827,33 @@ impl InspectorState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An alignment's tab in front gives the pane an Alignment tab and brings it forward; the tab goes
+    /// when the alignment does. Drawn with nothing else open, it is the pane's only tab.
+    #[test]
+    fn the_alignment_gets_a_tab_in_the_pane_that_follows_the_center() {
+        let mut st = InspectorState::default();
+        let theme = Theme::default();
+        let ctx = egui::Context::default();
+        let mut pending: Vec<PendingCommand> = Vec::new();
+        let drew = std::cell::Cell::new(0);
+        let mut frame = |st: &mut InspectorState, align: Option<AlignId>| {
+            let mut draw = |_ui: &mut egui::Ui, _p: &mut Vec<PendingCommand>| drew.set(drew.get() + 1);
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let a = align.map(|i| (i, &mut draw as &mut dyn FnMut(&mut egui::Ui, &mut Vec<PendingCommand>)));
+                    st.show(ui, &mut pending, &theme, a);
+                });
+            });
+        };
+        frame(&mut st, None);
+        assert_eq!(drew.get(), 0, "no alignment, nothing to draw");
+        frame(&mut st, Some(AlignId(1)));
+        assert_eq!(st.tab, InspectorTab::Alignment, "it comes forward with the alignment's tab");
+        assert!(drew.get() >= 1, "and draws the alignment's pane even with no sequence open");
+        frame(&mut st, None);
+        assert_ne!(st.tab, InspectorTab::Alignment, "it goes with it");
+    }
 
     #[test]
     fn reveal_enzyme_query_switches_to_cutsites_and_requests_focus() {
@@ -543,6 +890,231 @@ mod tests {
         st.apply_follow_selection(&Some(SelectedNoun::CutSite(key.clone())), true);
         assert_eq!(st.tab, InspectorTab::CutSites);
         st.selected = Some(SelectedNoun::CutSite(key));
+    }
+
+    /// Draw the pane once.
+    fn draw(st: &mut InspectorState) {
+        let ctx = egui::Context::default();
+        let theme = crate::config::Theme::builtin("default-dark");
+        let mut pending: Vec<PendingCommand> = Vec::new();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| st.show(ui, &mut pending, &theme, None));
+        });
+    }
+
+    /// "Add primer" opens the inline create editor; drawing it for several frames
+    /// (with and without a selection seed) must not panic.
+    #[test]
+    fn adding_a_primer_draws_the_create_editor_without_panicking() {
+        for seed in [None, Some((2..8, "ACGTAC".to_string()))] {
+            let mut st = InspectorState {
+                tab: InspectorTab::Primers,
+                has_view: true,
+                selection_seed: seed,
+                ..Default::default()
+            };
+            let ctx = egui::Context::default();
+            let theme = crate::config::Theme::builtin("default-dark");
+            let mut pending: Vec<PendingCommand> = Vec::new();
+            st.begin_primer_create(&mut pending);
+            for k in 0..6 {
+                let raw = egui::RawInput { time: Some(f64::from(k) * 0.1), ..Default::default() };
+                let _ = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| st.show(ui, &mut pending, &theme, None));
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn numbering_is_worked_out_off_the_interface_thread_and_the_old_answer_stays_up() {
+        use crate::background::Latest;
+        use seqforge_core::{Molecule, Topology};
+        const FC: &str = "APELLGGPSVFLFPPKPKDTLMISRTPEVTCVVVDVSHEDPEVKFNWYVDGVEVHNAKTKPREEQYNSTYRVVSVLTVLHQDWLNGKEYKCKVSNKALPAPIEKTISKAKGQPREPQVYTLPPSRDELTKNQVSLTCLVKGFYPSDIAVEWESNGQPENNYKTTPPVLDSDGSFFLYSKLTVDKSRWQQGNVFSCSVMHEALHNHYTQKSLSLSPGK";
+        let vh = "EVQLVESGGGLVQPGGSLRLSCAASGFNIKDTYIHWVRQAPGKGLEWVARIYPTNGYTRYADSVKGRFTISADTSKNTAYLQMNSLRAEDTAVYYCSRWGGDGFYAMDYWGQGTLVTVSS";
+        let mut ws = Workspace::default();
+        // A long one: the kind of sequence that takes a quarter of a second to number.
+        let big = format!("{vh}{FC}GGGGSGGGGS{vh}{FC}GGGGSGGGGS{vh}{FC}");
+        ws.new_buffer_as("big".into(), big.into_bytes(), Topology::Linear, Molecule::Protein);
+        let views = crate::viewer::SeqViewCache::default();
+        let mut st = InspectorState {
+            liab: Latest::default().threaded(),
+            mutations: Latest::default().threaded(),
+            cdrs: Latest::default().threaded(),
+            ..Default::default()
+        };
+        // A refresh never does the numbering itself: it only notes what it wants.
+        let t0 = std::time::Instant::now();
+        st.refresh(&mut ws, &views, false);
+        assert!(t0.elapsed() < std::time::Duration::from_millis(100), "refresh took {:?}", t0.elapsed());
+        assert!(st.busy() && st.mutation_count() == 0 && st.liability_count() == 0, "nothing yet");
+        draw(&mut st); // the tabs draw while it is on its way
+        let t0 = std::time::Instant::now();
+        while st.busy() && t0.elapsed() < std::time::Duration::from_secs(30) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            st.refresh(&mut ws, &views, false);
+        }
+        assert!(!st.busy(), "the answers arrived");
+        assert!(st.is_antibody());
+        let (n_mut, n_liab) = (st.mutation_count(), st.liability_count());
+        assert!(n_liab > 0);
+
+        // Another document: until its answer lands the tabs keep the last one.
+        ws.new_buffer_as("other".into(), b"MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQ".to_vec(), Topology::Linear, Molecule::Protein);
+        st.refresh(&mut ws, &views, false);
+        assert!(st.busy());
+        assert_eq!((st.mutation_count(), st.liability_count()), (n_mut, n_liab), "the old answer stays up");
+        draw(&mut st);
+        let t0 = std::time::Instant::now();
+        while st.busy() && t0.elapsed() < std::time::Duration::from_secs(30) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            st.refresh(&mut ws, &views, false);
+        }
+        assert!(!st.is_antibody(), "now the new answer");
+    }
+
+    /// The Antibody Properties tab holds the CDRs, liabilities and mutations of an antibody in one
+    /// pane; the CDR definition moves the loops; and the Motifs tab works on any protein.
+    #[test]
+    fn the_antibody_tab_has_its_cdrs_and_the_motifs_tab_works_on_any_protein() {
+        use seqforge_core::{Molecule, Topology};
+        let vh = "EVQLVESGGGLVQPGGSLRLSCAASGFNIKDTYIHWVRQAPGKGLEWVARIYPTNGYTRYADSVKGRFTISADTSKNTAYLQMNSLRAEDTAVYYCSRWGGDGFYAMDYWGQGTLVTVSS";
+        let mut ws = Workspace::default();
+        ws.new_buffer_as("vh".into(), vh.as_bytes().to_vec(), Topology::Linear, Molecule::Protein);
+        let views = crate::viewer::SeqViewCache::default();
+        let mut st = InspectorState::default();
+        st.refresh(&mut ws, &views, false);
+        let cdr = |st: &InspectorState| {
+            st.cdrs.current().and_then(|r| r.as_ref().ok()).map(|(s, d)| (s.clone(), d[0].cdrs[0].sequence.clone()))
+        };
+        // With no definition chosen the CDRs follow the numbering on view (IMGT when it shows none).
+        assert_eq!(cdr(&st), Some(("imgt".to_string(), "GFNIKDTY".to_string())));
+        st.antibody_settings.cdr_definition = "kabat".into();
+        st.refresh(&mut ws, &views, false);
+        assert_eq!(cdr(&st), Some(("kabat".to_string(), "DTYIH".to_string())));
+        assert!(st.antibody_count() > 0);
+        st.tab = InspectorTab::Antibody;
+        draw(&mut st);
+        assert_eq!(st.tab, InspectorTab::Antibody);
+
+        // The Motifs tab: a protein that is not an antibody still has its sequons and tags.
+        ws.new_buffer_as("p".into(), b"MGSNGTAAHHHHHH".to_vec(), Topology::Linear, Molecule::Protein);
+        st.refresh(&mut ws, &views, false);
+        assert!(st.motif_count() >= 3, "{}", st.motif_count());
+        st.tab = InspectorTab::Motifs;
+        draw(&mut st);
+        assert_eq!(st.tab, InspectorTab::Motifs);
+        // Switching a rule off in the settings takes its hits away.
+        let before = st.motif_count();
+        st.motif_settings.disabled = "his-tag".into();
+        st.refresh(&mut ws, &views, false);
+        assert_eq!(st.motif_count(), before - 1);
+        // A DNA document has neither tab.
+        ws.new_buffer("d".into(), b"ACGTACGTAC".to_vec(), Topology::Linear);
+        st.refresh(&mut ws, &views, false);
+        draw(&mut st);
+        assert_eq!((st.tab, st.motif_count()), (InspectorTab::Features, 0));
+    }
+
+    /// The Regions section lists the antibody regions of the table found in an Fc, and is drawn.
+    #[test]
+    fn the_antibody_tab_lists_the_regions_found() {
+        use seqforge_core::{Molecule, Topology};
+        let fc = seqforge_bio::constant_reference("human IgG1").expect("the shipped IgG1");
+        let mut ws = Workspace::default();
+        ws.new_buffer_as("fc".into(), fc.into_bytes(), Topology::Linear, Molecule::Protein);
+        let views = crate::viewer::SeqViewCache::default();
+        let mut st = InspectorState::default();
+        st.refresh(&mut ws, &views, false);
+        let found: Vec<String> = st.regions.current().and_then(|r| r.as_ref().ok()).map(|v| v.iter().map(|r| r.rule.clone()).collect()).unwrap_or_default();
+        assert!(found.iter().any(|r| r == "fcrn") && found.iter().any(|r| r == "n297-glycan"), "{found:?}");
+        assert_eq!(st.region_count(), found.len());
+        st.tab = InspectorTab::Antibody;
+        draw(&mut st);
+        // A DNA document has none.
+        ws.new_buffer("d".into(), b"ACGTACGTAC".to_vec(), Topology::Linear);
+        st.refresh(&mut ws, &views, false);
+        assert_eq!(st.region_count(), 0);
+    }
+
+    #[test]
+    fn the_antibody_tab_is_always_there_and_says_when_it_is_not_an_antibody() {
+        use seqforge_core::{Molecule, Topology};
+        const FC: &str = "APELLGGPSVFLFPPKPKDTLMISRTPEVTCVVVDVSHEDPEVKFNWYVDGVEVHNAKTKPREEQYNSTYRVVSVLTVLHQDWLNGKEYKCKVSNKALPAPIEKTISKAKGQPREPQVYTLPPSRDELTKNQVSLTCLVKGFYPSDIAVEWESNGQPENNYKTTPPVLDSDGSFFLYSKLTVDKSRWQQGNVFSCSVMHEALHNHYTQKSLSLSPGK";
+        let mut ws = Workspace::default();
+        // An Fc with the N297A change: an antibody whatever numbering is shown over it.
+        let seq = FC.replacen("YNSTY", "YASTY", 1);
+        ws.new_buffer_as("fc".into(), seq.into_bytes(), Topology::Linear, Molecule::Protein);
+        let views = crate::viewer::SeqViewCache::default();
+        let mut st = InspectorState::default();
+        st.refresh(&mut ws, &views, false);
+        assert!(st.is_antibody());
+        assert_eq!(st.mutation_count(), 1);
+        st.tab = InspectorTab::Antibody;
+        draw(&mut st);
+        assert_eq!(st.tab, InspectorTab::Antibody, "a protein always has the tab");
+
+        // Not an antibody: the tab is still there, with nothing in it.
+        ws.new_buffer_as("p".into(), b"MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQ".to_vec(), Topology::Linear, Molecule::Protein);
+        st.refresh(&mut ws, &views, false);
+        assert!(!st.is_antibody());
+        assert_eq!(st.mutation_count(), 0);
+        draw(&mut st);
+        assert_eq!(st.tab, InspectorTab::Antibody);
+
+        // A DNA document has no Antibody Properties tab.
+        ws.new_buffer("d".into(), b"ACGTACGTAC".to_vec(), Topology::Linear);
+        st.refresh(&mut ws, &views, false);
+        draw(&mut st);
+        assert_eq!(st.tab, InspectorTab::Features);
+    }
+
+    #[test]
+    fn a_protein_has_features_and_properties_and_no_enzymes_or_primers() {
+        use seqforge_core::{Molecule, Selection, Topology, ViewSelection};
+        let mut ws = Workspace::default();
+        let vid = ws.new_buffer_as(
+            "p".into(),
+            b"MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQ".to_vec(),
+            Topology::Linear,
+            Molecule::Protein,
+        );
+        // Parked on a tab a protein does not have.
+        let mut st = InspectorState {
+            tab: InspectorTab::Primers,
+            ..Default::default()
+        };
+        st.refresh(&mut ws, &Default::default(), true);
+        assert!(st.protein);
+        draw(&mut st);
+        assert_eq!(st.tab, InspectorTab::Properties);
+        assert!(matches!(
+            &st.props.as_ref().expect("calculated").result,
+            Ok((whole, None)) if whole.length == 33
+        ));
+        // A selection adds the second column's numbers.
+        ws.view_mut(vid).unwrap().selection = ViewSelection::Text(Selection::range(0, 10));
+        st.refresh(&mut ws, &Default::default(), true);
+        assert!(matches!(
+            &st.props.as_ref().unwrap().result,
+            Ok((_, Some(sel))) if sel.length == 10
+        ));
+        draw(&mut st);
+        // The settings decide: no selection column, a different scale and pH.
+        st.props_settings.show_selection = false;
+        st.props_settings.pk_scale = "EMBOSS".into();
+        st.refresh(&mut ws, &Default::default(), true);
+        assert!(matches!(
+            &st.props.as_ref().unwrap().result,
+            Ok((whole, None)) if whole.scale == "EMBOSS"
+        ));
+        draw(&mut st);
+        // A DNA document goes back to the three nucleotide tabs.
+        ws.new_buffer("d".into(), b"ACGTACGTAC".to_vec(), Topology::Linear);
+        st.refresh(&mut ws, &Default::default(), true);
+        assert!(!st.protein && st.props.is_none());
+        draw(&mut st);
+        assert_eq!(st.tab, InspectorTab::Features);
     }
 
     #[test]

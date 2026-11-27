@@ -62,7 +62,7 @@ Blocked / Some Blocked / Variable / Untested**), shown in double-strand form. Bu
 - It is exposed **only** through per-enzyme CGI records (indexed by `/cgi-bin/mslist`).
   Two endpoints exist, and **the source is `damlist`, not `msget`** (Phase 0 finding):
   - `cgi-bin/msget?<name>` — one `<tr>` per *experiment* (a specific modification
-    symbol at a specific position, outcome by font colour), mixing host methylation
+    symbol at a specific position, outcome by font color), mixing host methylation
     with exotic modifications (glucosyl/hydroxymethyl/uracil). Messy to reduce to a
     scalar — **not used**.
   - `cgi-bin/damlist?e<name>` — REBASE's own **generated per-enzyme summary**: a
@@ -210,7 +210,7 @@ enzyme set or the methylation context changes, never per frame, and a toggle
 re-evaluates verdicts without re-scanning for sites). `View.methylation`
 (`MethylContext`) is the persisted toggle state; `View.methyl_states` is a derived
 `#[serde(skip)]` cache. Industry convention: sites stay visible; blocked/impaired
-sites grey out and carry `*` / `(blocked)` / `(impaired)` cues.
+sites gray out and carry `*` / `(blocked)` / `(impaired)` cues.
 
 - **`seqforge-bio`** — `find_cut_sites` returns geometry only;
   `methyl_states_for_sites(sites, seq, ctx)` (batch) derives verdicts for a site

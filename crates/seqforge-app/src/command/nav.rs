@@ -36,7 +36,9 @@ pub(super) fn apply_open_goto(
     state: &mut AppState,
 ) -> Result<Option<ViewerResponse>, DispatchError> {
     snapshot_focus_for_overlay(state);
-    if let Some(vid) = state.workspace.active_view {
+    if super::peptide::focused_peptide(state).is_none()
+        && let Some(vid) = state.workspace.active_view
+    {
         state.focus.set_scope(FocusScope::View(vid));
     }
     if let Some(tag) = state
@@ -67,10 +69,24 @@ pub(super) fn apply_dismiss_overlay(
     state: &mut AppState,
 ) -> Result<Option<ViewerResponse>, DispatchError> {
     if let Some(tag) = state.overlays.pop() {
+        // Closing the Find bar takes its highlights with it.
+        if tag == Overlay::TAG_FIND_BAR {
+            clear_search_hits(state);
+        }
         state.events.emit(AppEvent::OverlayPopped(tag));
     }
     restore_focus_after_overlay(state);
     Ok(None)
+}
+
+/// Drop the active view's search highlights (the orange hits); the selection is left alone.
+fn clear_search_hits(state: &mut AppState) {
+    if let Some(vid) = state.workspace.active_view
+        && let Some(view) = state.workspace.view_mut(vid)
+    {
+        view.search_hits.clear();
+        view.search_version = None;
+    }
 }
 
 pub(super) fn apply_submit_find<B: BioOps>(
@@ -79,7 +95,10 @@ pub(super) fn apply_submit_find<B: BioOps>(
     pattern: String,
     mismatches: u8,
 ) -> Result<Option<ViewerResponse>, DispatchError> {
-    if let Some(tag) = state.overlays.pop_kind(Overlay::TAG_FIND_BAR) {
+    // Find keeps the bar open so the pattern can be changed or searched again (Enter);
+    // an empty pattern is Clear, which closes it.
+    let clear = pattern.is_empty();
+    if clear && let Some(tag) = state.overlays.pop_kind(Overlay::TAG_FIND_BAR) {
         state.events.emit(AppEvent::OverlayPopped(tag));
     }
     let sel_before = active_selection(state);
@@ -98,7 +117,9 @@ pub(super) fn apply_submit_find<B: BioOps>(
             .emit(AppEvent::SearchCompleted { hits: *count });
     }
     emit_selection_diff(state, sel_before);
-    restore_focus_after_overlay(state);
+    if clear {
+        restore_focus_after_overlay(state);
+    }
     Ok(Some(resp))
 }
 
@@ -166,6 +187,12 @@ pub(super) fn apply_submit_goto<B: BioOps>(
     if let Some(tag) = state.overlays.pop_kind(Overlay::TAG_GOTO_BAR) {
         state.events.emit(AppEvent::OverlayPopped(tag));
     }
+    // On a peptide tab Go to picks residue `position` (1-based) in the picture.
+    if let Some(id) = super::peptide::focused_peptide(state) {
+        restore_focus_after_overlay(state);
+        state.peptides.go_to(id, position).map_err(DispatchError::InvalidInput)?;
+        return Ok(Some(ViewerResponse::Ok));
+    }
     let sel_before = active_selection(state);
     let resp = dispatch_active(
         state,
@@ -197,6 +224,86 @@ pub(super) fn apply_select(
     }
     emit_selection_diff(state, before);
     Ok(None)
+}
+
+/// Select the active view's entire sequence — Edit → Select All / Ctrl+A. Goes
+/// through the same `select --all` verb the CLI posts, so GUI and CLI cannot
+/// drift. No-op on an empty buffer.
+pub(super) fn apply_select_all<B: BioOps>(
+    state: &mut AppState,
+    bio: &B,
+) -> Result<Option<ViewerResponse>, DispatchError> {
+    if !super::has_selectable_text(state) {
+        return Ok(None);
+    }
+    let before = active_selection(state);
+    let resp = dispatch_active(
+        state,
+        bio,
+        ViewerRequest::Select {
+            start: None,
+            end: None,
+            all: true,
+            invert: false,
+            clear: false,
+            target: Target::active(),
+        },
+    )?;
+    emit_selection_diff(state, before);
+    Ok(Some(resp))
+}
+
+/// Select everything the active view's selection leaves out — Edit → Invert Selection. Goes
+/// through the `select --invert` verb the CLI posts. A refusal (a middle stretch of a linear
+/// sequence has two complements) comes back as the error the caller shows.
+pub(super) fn apply_invert_selection<B: BioOps>(
+    state: &mut AppState,
+    bio: &B,
+) -> Result<Option<ViewerResponse>, DispatchError> {
+    if !super::has_selectable_text(state) {
+        return Ok(None);
+    }
+    let before = active_selection(state);
+    let resp = dispatch_active(
+        state,
+        bio,
+        ViewerRequest::Select {
+            start: None,
+            end: None,
+            all: false,
+            invert: true,
+            clear: false,
+            target: Target::active(),
+        },
+    )?;
+    emit_selection_diff(state, before);
+    Ok(Some(resp))
+}
+
+/// Deselect — Edit → Deselect / Ctrl+D. Drops the selection and the highlights (Find hits, a shown
+/// antibody region) through the `select --clear` verb.
+pub(super) fn apply_deselect<B: BioOps>(
+    state: &mut AppState,
+    bio: &B,
+) -> Result<Option<ViewerResponse>, DispatchError> {
+    if state.workspace.active_view().is_none() {
+        return Ok(None);
+    }
+    let before = active_selection(state);
+    let resp = dispatch_active(
+        state,
+        bio,
+        ViewerRequest::Select {
+            start: None,
+            end: None,
+            all: false,
+            invert: false,
+            clear: true,
+            target: Target::active(),
+        },
+    )?;
+    emit_selection_diff(state, before);
+    Ok(Some(resp))
 }
 
 /// Set a text selection and keep its moving end (`focus`) on screen — the
@@ -405,6 +512,46 @@ pub(super) fn apply_reveal_cut_site(
     Ok(None)
 }
 
+/// Shift-click a cut site: extend the selection from the selected cut site (or the
+/// anchor of a cut fragment) to `to`, cut to cut on both strands — the top strand
+/// between the top-strand cuts, the bottom strand between the bottom-strand cuts
+/// (`ViewSelection::cut_fragment`). With no cut site selected, `to` is simply
+/// selected. The same operation as the `select-cut` verb.
+pub(super) fn apply_extend_cut_selection(
+    state: &mut AppState,
+    to: seqforge_core::CutSiteKey,
+) -> Result<Option<ViewerResponse>, DispatchError> {
+    let before = active_selection(state);
+    let len = state
+        .workspace
+        .with_active_buffer(|_v, b, _ann| b.text.len())
+        .unwrap_or(0);
+    let view = state
+        .workspace
+        .active_view_mut()
+        .ok_or(DispatchError::NoActiveView)?;
+    let find = |sites: &[seqforge_core::CutSite], k: &seqforge_core::CutSiteKey| {
+        sites
+            .iter()
+            .find(|s| s.enzyme == k.enzyme && s.recognition.start == k.recognition_start)
+            .cloned()
+    };
+    let target = find(&view.cut_sites, &to).ok_or_else(|| {
+        DispatchError::InvalidInput("that cut site is no longer shown".to_string())
+    })?;
+    let anchor = view
+        .selection
+        .cut_anchor()
+        .cloned()
+        .and_then(|k| find(&view.cut_sites, &k));
+    view.selection = match anchor {
+        Some(a) => ViewSelection::cut_fragment(&a, &target, len),
+        None => ViewSelection::cut_fragment(&target, &target, len),
+    };
+    emit_selection_diff(state, before);
+    Ok(None)
+}
+
 /// Route a feature into the Inspector's inline editor (decision 15,
 /// tab-exclusive editing): dock the pane if hidden, enter the inline editor
 /// pre-filled from the feature's current fields, select + reveal it on the map,
@@ -433,12 +580,14 @@ pub(super) fn apply_edit_feature_in_inspector(
                     flag.to_string(),
                     f.selection_span(b.text.len()),
                     b.text.len(),
+                    f.custom_color(),
+                    f.note().unwrap_or_default().to_string(),
                 )
             })
         })
         .ok()
         .flatten();
-    let Some((label, kind, strand, span, len)) = fields else {
+    let Some((label, kind, strand, span, len, color, note)) = fields else {
         return Ok(None); // feature vanished — nothing to edit
     };
     // The inline editor is a linear start/end form; a wrapping feature shows its
@@ -449,7 +598,7 @@ pub(super) fn apply_edit_feature_in_inspector(
     super::layout::ensure_inspector_visible(state);
     state
         .inspector
-        .begin_feature_edit(id, label, kind, strand, start, end, arm_delete);
+        .begin_feature_edit(id, label, kind, strand, start, end, color, note, arm_delete);
     if let Some(view) = state.workspace.active_view_mut() {
         view.selection = ViewSelection::Feature {
             id,
@@ -548,10 +697,47 @@ pub(super) fn apply_open_feature_form(
     end: usize,
 ) -> Result<Option<ViewerResponse>, DispatchError> {
     let form = match id {
-        Some(id) => FeatureForm::edit(id, label, kind, strand, start, end),
+        Some(id) => {
+            let mut form = FeatureForm::edit(id, label, kind, strand, start, end);
+            // The command carries no color; read it from the feature itself.
+            form.color = state
+                .workspace
+                .with_active_buffer(|_v, _b, ann| ann.get(id).and_then(|f| f.custom_color()))
+                .ok()
+                .flatten();
+            form.note = state
+                .workspace
+                .with_active_buffer(|_v, _b, ann| ann.get(id).and_then(|f| f.note().map(str::to_string)))
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            form
+        }
         None => FeatureForm::create(start, end),
     };
     open_modal(state, Overlay::FeatureForm(form))
+}
+
+/// Ctrl/Cmd+T and the menu item: the New Feature form over the selected range.
+/// A no-op without a range (the command is also disabled then).
+pub(super) fn apply_new_feature_from_selection(
+    state: &mut AppState,
+) -> Result<Option<ViewerResponse>, DispatchError> {
+    let Some((start, end)) = active_selection(state)
+        .filter(|s| !s.is_cursor())
+        .map(|s| s.ordered())
+    else {
+        return Ok(None);
+    };
+    apply_open_feature_form(
+        state,
+        None,
+        String::new(),
+        "misc_feature".to_string(),
+        "+".to_string(),
+        start,
+        end,
+    )
 }
 
 pub(super) fn apply_open_rename_feature(
@@ -659,6 +845,35 @@ mod tests {
             .unwrap();
         let _ = std::fs::remove_file(&path);
         (state, id)
+    }
+
+    /// Find leaves the bar open; closing the bar (or Clear) removes the highlighted hits.
+    #[test]
+    fn find_keeps_its_bar_and_closing_it_clears_the_hits() {
+        let (mut state, _id) = open_with_primer(None, "find_bar");
+        let hits = |s: &AppState| s.workspace.active_view().unwrap().search_hits.len();
+        let seed = |s: &mut AppState| {
+            let vid = s.workspace.active_view.unwrap();
+            s.workspace.view_mut(vid).unwrap().search_hits.push(seqforge_core::SearchHit {
+                span: seqforge_core::Span::new(0, 3),
+                strand: Strand::Forward,
+            });
+        };
+        apply_open_find(&mut state).unwrap();
+        apply_submit_find(&mut state, &TestBio, "ATG".into(), 0).unwrap();
+        assert!(state.overlays.find_bar_mut().is_some(), "Find leaves the bar open");
+
+        seed(&mut state);
+        assert_eq!(hits(&state), 1);
+        apply_dismiss_overlay(&mut state).unwrap();
+        assert!(state.overlays.find_bar_mut().is_none());
+        assert_eq!(hits(&state), 0, "closing the bar clears the highlights");
+
+        apply_open_find(&mut state).unwrap();
+        seed(&mut state);
+        apply_submit_find(&mut state, &TestBio, String::new(), 0).unwrap();
+        assert!(state.overlays.find_bar_mut().is_none(), "Clear closes the bar");
+        assert_eq!(hits(&state), 0);
     }
 
     #[test]
@@ -911,6 +1126,42 @@ mod tests {
     }
 
     #[test]
+    fn select_all_selects_the_whole_sequence_and_replaces_object_selection() {
+        let (mut state, fid) = open_with_feature();
+        state.workspace.active_view_mut().unwrap().selection = ViewSelection::Feature {
+            id: fid,
+            range: Selection::range(2, 8),
+        };
+        assert!(crate::command::is_enabled(
+            &crate::command::AppCommand::SelectAll,
+            &state
+        ));
+        let len = state
+            .workspace
+            .active_buffer()
+            .unwrap()
+            .read()
+            .unwrap()
+            .text
+            .len();
+
+        apply_select_all(&mut state, &TestBio).unwrap();
+
+        let v = state.workspace.active_view().unwrap();
+        assert_eq!(v.selection.text_range(), Some(Selection::range(0, len)));
+        assert!(v.selection.selected_feature().is_none());
+    }
+
+    #[test]
+    fn select_all_is_disabled_without_a_document() {
+        let state = AppState::default();
+        assert!(!crate::command::is_enabled(
+            &crate::command::AppCommand::SelectAll,
+            &state
+        ));
+    }
+
+    #[test]
     fn set_selection_clears_the_feature_object_selection() {
         // The object-vs-range invariant Delete-on-feature relies on: a fresh text
         // selection deselects the feature object. Now structural — a `Text`
@@ -1080,5 +1331,160 @@ mod tests {
         let v = state.workspace.active_view().unwrap();
         assert_eq!(v.selection.selected_primer(), Some(id));
         assert_eq!(v.scroll_to, None, "binding already partly on screen");
+    }
+
+    // ── Shift-select cut to cut ───────────────────────────────────────────
+
+    /// pUC19 with EcoRI and HindIII shown (each cuts once, both leave a 4-base 5'
+    /// overhang), through the real bio layer so the cut sites are real.
+    fn puc19_with_enzymes() -> AppState {
+        let mut state = AppState::default();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../seqforge-bio/tests/fixtures/pUC19.gbk");
+        state
+            .workspace
+            .open_path(&fixture, &seqforge_session::Bio)
+            .unwrap();
+        crate::command::apply(
+            crate::command::AppCommand::SubmitEnzymes {
+                query: "EcoRI HindIII".into(),
+            },
+            &mut state,
+            &seqforge_session::Bio,
+        )
+        .unwrap();
+        state
+    }
+
+    fn key_of(state: &AppState, enzyme: &str) -> seqforge_core::CutSiteKey {
+        let v = state.workspace.active_view().unwrap();
+        let s = v
+            .cut_sites
+            .iter()
+            .find(|s| s.enzyme == enzyme)
+            .unwrap_or_else(|| panic!("{enzyme} is shown"));
+        seqforge_core::CutSiteKey {
+            enzyme: s.enzyme.clone(),
+            recognition_start: s.recognition.start,
+        }
+    }
+
+    #[test]
+    fn shift_selecting_two_cut_sites_selects_cut_to_cut_on_both_strands() {
+        let mut state = puc19_with_enzymes();
+        let (eco, hind) = (key_of(&state, "EcoRI"), key_of(&state, "HindIII"));
+        let cuts: Vec<_> = state
+            .workspace
+            .active_view()
+            .unwrap()
+            .cut_sites
+            .iter()
+            .map(|s| (s.enzyme.clone(), s.cut_pos, s.bottom_cut_pos))
+            .collect();
+
+        // A plain click selects the first; Shift-click extends to the second.
+        apply_reveal_cut_site(&mut state, eco.clone(), 0, 6).unwrap();
+        apply_extend_cut_selection(&mut state, hind.clone()).unwrap();
+        let v = state.workspace.active_view().unwrap();
+        let ViewSelection::CutFragment {
+            from,
+            to,
+            range,
+            bottom,
+        } = v.selection.clone()
+        else {
+            panic!("a cut fragment: {:?}", v.selection)
+        };
+        assert_eq!((from, to), (eco.clone(), hind.clone()));
+        let (e, h) = (
+            cuts.iter().find(|c| c.0 == "EcoRI").unwrap(),
+            cuts.iter().find(|c| c.0 == "HindIII").unwrap(),
+        );
+        let (lo, hi) = if e.1 <= h.1 { (e, h) } else { (h, e) };
+        assert_eq!(
+            range.ordered(),
+            (lo.1, hi.1),
+            "top strand between the top cuts"
+        );
+        assert_eq!(
+            bottom,
+            (lo.2.min(hi.2), lo.2.max(hi.2)),
+            "bottom strand between the bottom cuts"
+        );
+        assert_ne!(
+            range.ordered(),
+            bottom,
+            "the strands are staggered by the overhangs"
+        );
+        assert_eq!(bottom.0 - range.ordered().0, 4, "a 4-base 5' overhang");
+
+        // Copying the bottom strand reads the bottom span; the top reads the top.
+        assert_eq!(v.selection.copy_extent(true), Some(bottom));
+        assert_eq!(v.selection.copy_extent(false), Some(range.ordered()));
+
+        // Shift-clicking again re-extends from the same anchor.
+        apply_extend_cut_selection(&mut state, eco.clone()).unwrap();
+        assert!(
+            matches!(
+                state.workspace.active_view().unwrap().selection,
+                ViewSelection::CutSite { .. }
+            ),
+            "back to the anchor alone"
+        );
+    }
+
+    #[test]
+    fn shift_clicking_a_cut_site_with_nothing_selected_selects_just_that_site() {
+        let mut state = puc19_with_enzymes();
+        let eco = key_of(&state, "EcoRI");
+        apply_extend_cut_selection(&mut state, eco.clone()).unwrap();
+        assert_eq!(
+            state
+                .workspace
+                .active_view()
+                .unwrap()
+                .selection
+                .selected_cut_site(),
+            Some(&eco)
+        );
+        // A site that is not shown any more is refused, and nothing changes.
+        let gone = seqforge_core::CutSiteKey {
+            enzyme: "NotI".into(),
+            recognition_start: 5,
+        };
+        assert!(apply_extend_cut_selection(&mut state, gone).is_err());
+        assert_eq!(
+            state
+                .workspace
+                .active_view()
+                .unwrap()
+                .selection
+                .selected_cut_site(),
+            Some(&eco)
+        );
+    }
+
+    #[test]
+    fn the_pane_projects_both_ends_of_a_fragment_as_selected() {
+        let mut state = puc19_with_enzymes();
+        let (eco, hind) = (key_of(&state, "EcoRI"), key_of(&state, "HindIII"));
+        apply_reveal_cut_site(&mut state, eco.clone(), 0, 6).unwrap();
+        apply_extend_cut_selection(&mut state, hind.clone()).unwrap();
+        let AppState {
+            inspector,
+            workspace,
+            seq_views,
+            config,
+            ..
+        } = &mut state;
+        inspector.refresh(
+            workspace,
+            seq_views,
+            config.settings.inspector.follow_selection,
+        );
+        assert!(matches!(
+            inspector.selected_noun(),
+            Some(crate::inspector::SelectedNoun::CutFragment(a, b)) if *a == eco && *b == hind
+        ));
     }
 }

@@ -28,17 +28,50 @@
 //! **query** / **produce**. Shells only load and present. See
 //! `docs/architecture.md` (Command pipeline).
 
+pub mod tables;
+pub mod align;
 pub mod bases;
+pub mod benchling;
+pub mod blast;
+pub mod ncbi;
+pub mod record_search;
+pub mod uniprot;
 pub mod bio;
+pub mod codon;
+pub mod common_features;
+pub mod common_primers;
+pub mod config;
+pub mod config_csv;
+pub mod constant_refs;
 pub mod edit;
+pub mod enzyme_lists;
 pub mod execute;
+pub mod feature_kinds;
 pub mod host;
+pub mod keybindings;
+pub mod look;
+pub mod liabilities;
+pub mod antibody_regions;
+pub mod motifs;
+pub mod cdrs;
+pub mod mutations;
+pub mod peptide_tables;
+pub mod numbering;
 pub mod produce;
+pub mod props;
 pub mod query;
+pub mod reformat;
 pub mod resolver;
+pub mod settings;
+pub mod assembly_design;
+pub mod cdr_graft;
+pub mod primer_design;
+pub mod site_clean;
+pub mod trace_align;
 pub mod workspace;
 
 pub use bio::Bio;
+pub use enzyme_lists::{DefaultSpec, EnzymeLists, config_dir};
 pub use execute::{
     Executed, execute, execute_bio, execute_on_file, file_address_observable,
     file_write_refused_msg,
@@ -46,7 +79,7 @@ pub use execute::{
 pub use host::{Host, Level, NullHost};
 pub use produce::{AssembleOpts, ComboSelection, assemble, recipe_from_flags};
 pub use resolver::WorkspaceResolver;
-pub use workspace::{BufferStore, Workspace, display_name, hash_file_bytes};
+pub use workspace::{BufferStore, OpenAlignment, Workspace, display_name, hash_file_bytes};
 
 #[cfg(test)]
 mod parity_tests {

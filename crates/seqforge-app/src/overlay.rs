@@ -43,6 +43,18 @@ pub struct FindBar {
     pub pattern: String,
     pub mismatches: u8,
     needs_focus: bool,
+    /// What the last search was for. Enter or Find with the same pattern and mismatches steps to
+    /// the next hit instead of searching again.
+    searched: Option<(String, u8)>,
+}
+
+/// How the Find bar's search stands, read from the view each frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FindStatus {
+    /// How many hits the view holds.
+    pub count: usize,
+    /// Which one is selected (1-based), when the selection is exactly one of them.
+    pub current: Option<usize>,
 }
 
 impl Default for FindBar {
@@ -51,6 +63,7 @@ impl Default for FindBar {
             pattern: String::new(),
             mismatches: 0,
             needs_focus: true,
+            searched: None,
         }
     }
 }
@@ -132,19 +145,20 @@ pub fn enzyme_rows(active_enzymes: &[String], cut_sites: &[CutSite]) -> Vec<Enzy
 
 // ── Feature dialogs ───────────────────────────────────────────────────────────
 
-/// GenBank feature-type strings offered in the New-Feature dropdown. The chosen
-/// string is stored verbatim in `Feature.raw_kind`; display colour is derived
-/// via `FeatureKind::classify` (never a stored enum — see editor.md conventions).
-pub const FEATURE_KINDS: &[&str] = &[
-    "CDS",
-    "gene",
-    "promoter",
-    "terminator",
-    "rep_origin",
-    "misc_feature",
+/// The built-in enzyme presets as `(menu label, query keyword)`. The keyword is
+/// what the enzyme grammar and `enzyme-default` accept. Shared by the Cut-sites
+/// tab and the Settings dialog's default-enzymes picker.
+pub const ENZYME_PRESETS: &[(&str, &str)] = &[
+    ("Unique cutters", "unique"),
+    ("Unique and dual", "unique and dual"),
+    ("Non-cutters", "non-cutters"),
+    ("Type IIs", "type iis"),
+    ("Golden Gate", "golden gate"),
+    ("MoClo", "moclo"),
+    ("All enzymes", "all"),
 ];
 
-/// Unified add/edit feature modal. `id.is_none()` ⇒ **create** (`Tools → New
+/// Unified add/edit feature modal. `id.is_none()` ⇒ **create** (`Features → New
 /// Feature from Selection…`, pre-filled from the selection; commits `AddFeature`);
 /// `id.is_some()` ⇒ **edit** (double-click a feature or right-click → Edit…,
 /// pre-filled from the feature; commits `UpdateFeature`). One form, one render
@@ -155,10 +169,14 @@ pub struct FeatureForm {
     pub start: usize,
     pub end: usize,
     pub label: String,
-    /// GenBank feature-type string (from [`FEATURE_KINDS`]).
+    /// GenBank feature-type string (a key from the feature-kinds table).
     pub kind: String,
     /// `"+"`, `"-"`, or `"."` (unstranded).
     pub strand: String,
+    /// Custom color (RGB); `None` = the kind's default.
+    pub color: Option<[u8; 3]>,
+    /// The note (`/note`); blank = none.
+    pub note: String,
     pub needs_focus: bool,
 }
 
@@ -172,6 +190,8 @@ impl FeatureForm {
             label: String::new(),
             kind: "misc_feature".to_string(),
             strand: "+".to_string(),
+            color: None,
+            note: String::new(),
             needs_focus: true,
         }
     }
@@ -192,6 +212,8 @@ impl FeatureForm {
             label,
             kind,
             strand,
+            color: None,
+            note: String::new(),
             needs_focus: true,
         }
     }
@@ -238,6 +260,26 @@ pub struct TranslationView {
 
 // ── Overlay variants ──────────────────────────────────────────────────────────
 
+/// The prompt shown when you open a FASTA that holds several sequences. SeqForge
+/// reads one sequence per file, so it offers to split the file into one FASTA per
+/// record, inside a new **subfolder** of a location you choose (default: the
+/// folder the file is in; subfolder: named for the file), then shows that
+/// subfolder in the Files pane.
+pub struct UnpackFasta {
+    /// The multi-sequence file.
+    pub source: PathBuf,
+    /// How many records it holds.
+    pub count: usize,
+    /// The first few record names, for the preview.
+    pub names: Vec<String>,
+    /// Where the subfolder goes — editable as text, pickable with Browse….
+    pub location: String,
+    /// The subfolder's name. Blank means the default (the file's name).
+    pub folder: String,
+    /// The folder picker, while it is open.
+    pub dialog: Option<FileDialog>,
+}
+
 /// All transient UI that may be present at once. Variants are
 /// open-ended for future palette / confirm / agent-prompt overlays.
 pub enum Overlay {
@@ -250,6 +292,8 @@ pub enum Overlay {
     FeatureForm(FeatureForm),
     RenameFeature(RenameFeatureForm),
     Translation(TranslationView),
+    /// Boxed for the same reason as `FileDialog` (it can hold one).
+    UnpackFasta(Box<UnpackFasta>),
     /// Confirm modal shown when closing a tab or quitting the app with an
     /// unsaved buffer. `quitting` distinguishes "close this tab" from "quit
     /// the whole app" so the resolution re-issues the right follow-up.
@@ -285,6 +329,7 @@ impl Overlay {
     pub const TAG_FEATURE_FORM: &'static str = "FeatureForm";
     pub const TAG_RENAME_FEATURE: &'static str = "RenameFeature";
     pub const TAG_TRANSLATION: &'static str = "Translation";
+    pub const TAG_UNPACK_FASTA: &'static str = "UnpackFasta";
     pub const TAG_DIRTY_CLOSE: &'static str = "DirtyCloseConfirm";
     pub const TAG_SAVE_CONFLICT: &'static str = "SaveConflict";
     pub const TAG_CONFIRM_REVERT: &'static str = "ConfirmRevert";
@@ -303,6 +348,7 @@ impl Overlay {
             Overlay::FeatureForm(_) => Self::TAG_FEATURE_FORM,
             Overlay::RenameFeature(_) => Self::TAG_RENAME_FEATURE,
             Overlay::Translation(_) => Self::TAG_TRANSLATION,
+            Overlay::UnpackFasta(_) => Self::TAG_UNPACK_FASTA,
             Overlay::DirtyCloseConfirm { .. } => Self::TAG_DIRTY_CLOSE,
             Overlay::SaveConflict { .. } => Self::TAG_SAVE_CONFLICT,
             Overlay::ConfirmRevert { .. } => Self::TAG_CONFIRM_REVERT,
@@ -396,6 +442,13 @@ impl OverlayStack {
         })
     }
 
+    pub fn unpack_fasta_mut(&mut self) -> Option<&mut UnpackFasta> {
+        self.overlays.iter_mut().find_map(|o| match o {
+            Overlay::UnpackFasta(u) => Some(u.as_mut()),
+            _ => None,
+        })
+    }
+
     pub fn feature_form_mut(&mut self) -> Option<&mut FeatureForm> {
         self.overlays.iter_mut().find_map(|o| match o {
             Overlay::FeatureForm(f) => Some(f),
@@ -476,9 +529,9 @@ impl OverlayStack {
 ///
 /// Only the transient one-shot verbs (Find / GoTo) live here; enzyme querying
 /// moved into the Inspector's Cut-sites tab (decision 15 / Phase 1.5b).
-pub fn show_inline_bar(stack: &mut OverlayStack, ui: &mut egui::Ui) -> Option<AppCommand> {
+pub fn show_inline_bar(stack: &mut OverlayStack, ui: &mut egui::Ui, find: Option<FindStatus>) -> Option<AppCommand> {
     if let Some(b) = stack.find_bar_mut() {
-        return render_find_bar(b, ui);
+        return render_find_bar(b, ui, find);
     }
     if let Some(b) = stack.goto_bar_mut() {
         return render_goto_bar(b, ui);
@@ -492,7 +545,61 @@ fn bar_frame(ui: &egui::Ui) -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(8, 4))
 }
 
-fn render_find_bar(b: &mut FindBar, ui: &mut egui::Ui) -> Option<AppCommand> {
+/// What a Find submission does: search for the pattern, or — when it is the search already made —
+/// step to the next hit (the previous one when `back`).
+fn find_command(b: &mut FindBar, back: bool) -> AppCommand {
+    let now = (b.pattern.clone(), b.mismatches);
+    if !now.0.is_empty() && b.searched.as_ref() == Some(&now) {
+        return AppCommand::Viewer(seqforge_core::ViewerRequest::FindNext { back, target: seqforge_core::Target::active() });
+    }
+    b.searched = Some(now);
+    AppCommand::SubmitFind { pattern: b.pattern.clone(), mismatches: b.mismatches }
+}
+
+/// The count line of the bar: `3 of 12`, `12 matches` (none of them selected) or `No matches`.
+fn find_status_text(status: FindStatus) -> String {
+    match (status.count, status.current) {
+        (0, _) => "No matches".to_string(),
+        (n, Some(i)) => format!("{i} of {n}"),
+        (1, None) => "1 match".to_string(),
+        (n, None) => format!("{n} matches"),
+    }
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::*;
+
+    #[test]
+    fn the_second_enter_steps_instead_of_searching_again() {
+        let mut b = FindBar { pattern: "ATG".into(), ..FindBar::default() };
+        assert!(matches!(find_command(&mut b, false), AppCommand::SubmitFind { .. }), "a new search");
+        assert!(matches!(
+            find_command(&mut b, false),
+            AppCommand::Viewer(seqforge_core::ViewerRequest::FindNext { back: false, .. })
+        ));
+        assert!(matches!(
+            find_command(&mut b, true),
+            AppCommand::Viewer(seqforge_core::ViewerRequest::FindNext { back: true, .. })
+        ));
+        // Changing the pattern or the mismatches searches afresh.
+        b.mismatches = 1;
+        assert!(matches!(find_command(&mut b, false), AppCommand::SubmitFind { .. }));
+        b.pattern = "GG".into();
+        assert!(matches!(find_command(&mut b, false), AppCommand::SubmitFind { .. }));
+    }
+
+    #[test]
+    fn the_count_line_says_which_match_is_selected() {
+        let s = |count, current| find_status_text(FindStatus { count, current });
+        assert_eq!(s(0, None), "No matches");
+        assert_eq!(s(12, Some(3)), "3 of 12");
+        assert_eq!(s(12, None), "12 matches");
+        assert_eq!(s(1, None), "1 match");
+    }
+}
+
+fn render_find_bar(b: &mut FindBar, ui: &mut egui::Ui, status: Option<FindStatus>) -> Option<AppCommand> {
     let mut command: Option<AppCommand> = None;
 
     bar_frame(ui).show(ui, |ui| {
@@ -511,11 +618,32 @@ fn render_find_bar(b: &mut FindBar, ui: &mut egui::Ui) -> Option<AppCommand> {
             ui.label("Mismatches:");
             let mismatch_resp = ui.add(egui::DragValue::new(&mut b.mismatches).range(0..=5));
 
-            if ui.button("Find").clicked() {
-                command = Some(AppCommand::SubmitFind {
-                    pattern: b.pattern.clone(),
-                    mismatches: b.mismatches,
-                });
+            if ui
+                .button("Find")
+                .on_hover_text("Search, or go to the next match when this search has been made (Enter)")
+                .clicked()
+            {
+                command = Some(find_command(b, false));
+            }
+            // Only while the bar's own search is the one on screen.
+            let searched = b.searched.as_ref() == Some(&(b.pattern.clone(), b.mismatches));
+            let hits = status.filter(|s| searched && s.count > 0);
+            if ui
+                .add_enabled(hits.is_some(), egui::Button::new(egui_phosphor::regular::CARET_UP))
+                .on_hover_text("Previous match (Shift+Enter)")
+                .clicked()
+            {
+                command = Some(find_command(b, true));
+            }
+            if ui
+                .add_enabled(hits.is_some(), egui::Button::new(egui_phosphor::regular::CARET_DOWN))
+                .on_hover_text("Next match (Enter)")
+                .clicked()
+            {
+                command = Some(find_command(b, false));
+            }
+            if let Some(s) = status.filter(|_| searched) {
+                ui.label(egui::RichText::new(find_status_text(s)).strong());
             }
             if ui.button("Clear").clicked() {
                 command = Some(AppCommand::SubmitFind {
@@ -532,14 +660,15 @@ fn render_find_bar(b: &mut FindBar, ui: &mut egui::Ui) -> Option<AppCommand> {
             // from click-away and Tab-out.
             let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
             if enter_pressed && (text_resp.lost_focus() || mismatch_resp.lost_focus()) {
-                command = Some(AppCommand::SubmitFind {
-                    pattern: b.pattern.clone(),
-                    mismatches: b.mismatches,
-                });
+                // The bar stays open: keep the cursor in the pattern for the next search.
+                b.needs_focus = true;
+                // Shift+Enter goes back through the matches.
+                let back = ui.input(|i| i.modifiers.shift);
+                command = Some(find_command(b, back));
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("✕").clicked() {
+                if ui.small_button(egui_phosphor::regular::X).clicked() {
                     command = Some(AppCommand::DismissOverlay);
                 }
             });
@@ -582,7 +711,7 @@ fn render_goto_bar(b: &mut GoToBar, ui: &mut egui::Ui) -> Option<AppCommand> {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("✕").clicked() {
+                if ui.small_button(egui_phosphor::regular::X).clicked() {
                     command = Some(AppCommand::DismissOverlay);
                 }
             });

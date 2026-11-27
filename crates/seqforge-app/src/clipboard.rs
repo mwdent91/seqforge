@@ -17,6 +17,7 @@ use seqforge_core::SeqSlice;
 
 use crate::app::AppState;
 
+#[cfg(test)]
 pub use seqforge_session::bases::filter_bases;
 
 /// Session clipboard: rich cache + ownership metadata for OS sync.
@@ -32,6 +33,12 @@ pub struct ClipboardState {
     last_seen_gen: Option<u64>,
     /// When true, never touch the OS clipboard (tests / degraded headless).
     memory_only: bool,
+    /// `slice` was made from our own plain-text (amino-acid) export so a protein document can
+    /// paste it; it is dropped again when the document pasted into is not a protein.
+    plain_adopted: bool,
+    /// What the document being pasted into holds: foreign text is filtered to its
+    /// alphabet (nucleotide codes, or amino acids). Set by the pane that pastes.
+    pub target: seqforge_core::Molecule,
 }
 
 #[allow(clippy::derivable_impls)] // `memory_only: cfg!(test)` is not derivable
@@ -45,6 +52,8 @@ impl Default for ClipboardState {
             // Unit tests construct `AppState::default()` without a display;
             // keep them memory-only. The GUI opts into OS I/O via [`for_gui`].
             memory_only: cfg!(test),
+            plain_adopted: false,
+            target: seqforge_core::Molecule::Dna,
         }
     }
 }
@@ -58,6 +67,8 @@ impl ClipboardState {
             last_text: None,
             last_seen_gen: None,
             memory_only: false,
+            plain_adopted: false,
+            target: seqforge_core::Molecule::Dna,
         }
     }
 
@@ -67,6 +78,12 @@ impl ClipboardState {
 
     pub fn is_empty(&self) -> bool {
         self.slice.as_ref().is_none_or(|c| c.is_empty())
+    }
+
+    /// The last text put on the clipboard (tests).
+    #[cfg(test)]
+    pub fn plain_text(&self) -> Option<&str> {
+        self.last_text.as_deref()
     }
 
     /// Test / headless: force memory-only (or re-enable OS for ownership tests).
@@ -85,6 +102,7 @@ impl ClipboardState {
 pub fn set_slice_cache(clip: &mut ClipboardState, slice: SeqSlice) {
     let text = String::from_utf8_lossy(&slice.bytes).into_owned();
     clip.slice = Some(slice);
+    clip.plain_adopted = false;
     clip.last_text = Some(text.clone());
 
     if clip.memory_only {
@@ -111,13 +129,14 @@ pub fn set_slice_cache(clip: &mut ClipboardState, slice: SeqSlice) {
 }
 
 /// Write plain text to the OS clipboard **without** adopting it as a pasteable
-/// sequence. Clears the session [`SeqSlice`] so Paste stays empty / grey.
+/// sequence. Clears the session [`SeqSlice`] so Paste stays empty / gray.
 ///
 /// Used for amino-acid export: protein letters overlap the IUPAC alphabet, so
 /// putting them through [`set_slice_cache`] / [`sync_with_plain_hint`] would
 /// leave a bogus DNA paste payload.
 pub fn set_plain_export(clip: &mut ClipboardState, text: &str) {
     clip.slice = None;
+    clip.plain_adopted = false;
     clip.last_text = Some(text.to_owned());
 
     if clip.memory_only {
@@ -142,6 +161,16 @@ pub fn set_plain_export(clip: &mut ClipboardState, text: &str) {
     }
 }
 
+/// The text on the clipboard right now, whoever put it there (the last text this session wrote when
+/// the system clipboard is out of reach). Used where plain text is wanted, such as pasting peptide
+/// notation.
+pub fn read_plain_text(clip: &ClipboardState) -> Option<String> {
+    if clip.memory_only {
+        return clip.last_text.clone();
+    }
+    os_get_text().ok().or_else(|| clip.last_text.clone())
+}
+
 /// Reconcile the cache with the system clipboard (no paste-event hint).
 pub fn sync_from_os(state: &mut AppState) {
     sync_with_plain_hint(&mut state.clipboard, None);
@@ -151,6 +180,38 @@ pub fn sync_from_os(state: &mut AppState) {
 /// extra OS read on the paste keystroke). Generation still decides rich vs
 /// bytes-only.
 pub fn sync_with_plain_hint(clip: &mut ClipboardState, plain_hint: Option<&str>) {
+    sync_from_system(clip, plain_hint);
+    adopt_plain_export(clip);
+}
+
+/// Amino acids copied from a DNA document (Ctrl+Shift+C) are plain text, not a [`SeqSlice`]:
+/// their letters overlap the nucleotide codes, so a DNA document must not paste them as
+/// bases. A **protein** document is what they are for, so while one is the paste target the
+/// text we still own is offered to it as residues (the same filter foreign text gets); for
+/// any other target it is withdrawn again.
+fn adopt_plain_export(clip: &mut ClipboardState) {
+    if clip.plain_adopted && !clip.target.is_protein() {
+        clip.slice = None;
+        clip.plain_adopted = false;
+    }
+    if clip.slice.is_some() || !clip.target.is_protein() || clip.owned_gen.is_none() {
+        return;
+    }
+    let Some(text) = clip.last_text.as_deref() else { return };
+    let residues = seqforge_session::bases::filter_residues(text);
+    if residues.is_empty() {
+        return;
+    }
+    clip.slice = Some(SeqSlice {
+        molecule: clip.target,
+        bytes: residues.into_bytes(),
+        features: Vec::new(),
+        primers: Vec::new(),
+    });
+    clip.plain_adopted = true;
+}
+
+fn sync_from_system(clip: &mut ClipboardState, plain_hint: Option<&str>) {
     if clip.memory_only {
         return;
     }
@@ -162,8 +223,13 @@ pub fn sync_with_plain_hint(clip: &mut ClipboardState, plain_hint: Option<&str>)
         return;
     }
 
-    // Already reconciled this foreign generation and have a cache entry.
-    if pb_gen.is_some() && clip.last_seen_gen == pb_gen && clip.slice.is_some() {
+    // Already reconciled this foreign generation and have a cache entry — for the kind of
+    // document now being pasted into (the text was filtered to the alphabet of whichever one
+    // was current when it was read, so after switching documents it is read again).
+    if pb_gen.is_some()
+        && clip.last_seen_gen == pb_gen
+        && clip.slice.as_ref().is_some_and(|s| s.molecule == clip.target)
+    {
         return;
     }
 
@@ -172,11 +238,12 @@ pub fn sync_with_plain_hint(clip: &mut ClipboardState, plain_hint: Option<&str>)
         .or_else(|| os_get_text().ok())
         .unwrap_or_default();
 
-    let filtered = filter_bases(&text);
+    let filtered = seqforge_session::bases::filter_sequence(clip.target, &text);
     clip.slice = if filtered.is_empty() {
         None
     } else {
         Some(SeqSlice {
+            molecule: clip.target,
             bytes: filtered.into_bytes(),
             features: Vec::new(),
             primers: Vec::new(),
@@ -216,6 +283,24 @@ fn os_set_text(text: &str) -> Result<(), ()> {
         .map_err(|_| ())
 }
 
+/// Pasted text made fit for a text box. Excel (and web tables) put a carriage return and line
+/// feed after a copied cell and tabs between cells; no font has a glyph for those, so they showed
+/// as a square. Line ends become a plain newline, the newlines at the end go, a tab becomes a
+/// space, and any other control character is dropped.
+pub fn clean_paste(text: &str) -> String {
+    let unified = text.replace("\r\n", "\n").replace('\r', "\n");
+    unified
+        .trim_end_matches('\n')
+        .chars()
+        .filter_map(|c| match c {
+            '\n' => Some('\n'),
+            '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
 fn os_get_text() -> Result<String, ()> {
     #[cfg(test)]
     if let Some(r) = test_os::try_get_text() {
@@ -223,6 +308,7 @@ fn os_get_text() -> Result<String, ()> {
     }
     arboard::Clipboard::new()
         .and_then(|mut c| c.get_text())
+        .map(|t| clean_paste(&t))
         .map_err(|_| ())
 }
 
@@ -355,8 +441,21 @@ mod tests {
     use super::*;
     use seqforge_core::{Feature, Location, Strand};
 
+    /// A cell copied from Excel ends in CR LF and a row has tabs between its cells: none of it
+    /// reaches a text box as an unprintable square.
+    #[test]
+    fn pasted_spreadsheet_text_loses_its_line_ends_and_tabs() {
+        assert_eq!(clean_paste("ACDEF\r\n"), "ACDEF");
+        assert_eq!(clean_paste("ACDEF\r"), "ACDEF");
+        assert_eq!(clean_paste("a\tb\tc\r\n"), "a b c");
+        assert_eq!(clean_paste("one\r\ntwo\r\n"), "one\ntwo");
+        assert_eq!(clean_paste(&format!("x{}y{}z", char::from(0u8), char::from(7u8))), "xyz");
+        assert_eq!(clean_paste("NH2-A(Aib)K-COOH"), "NH2-A(Aib)K-COOH");
+    }
+
     fn rich_slice() -> SeqSlice {
         SeqSlice {
+            molecule: Default::default(),
             bytes: b"ATGC".to_vec(),
             features: vec![Feature {
                 id: Default::default(),
@@ -446,6 +545,61 @@ mod tests {
             s.clipboard.is_empty(),
             "owned plain export must not become a DNA paste"
         );
+        test_os::clear();
+    }
+
+    #[test]
+    fn amino_acids_copied_from_dna_paste_into_a_protein_document_and_only_there() {
+        use seqforge_core::Molecule;
+        // On the system clipboard, as the GUI has it.
+        let mut s = state_gui();
+        set_plain_export(&mut s.clipboard, "MKT*");
+        s.clipboard.target = Molecule::Protein;
+        sync_with_plain_hint(&mut s.clipboard, Some("MKT*"));
+        assert_eq!(s.clipboard.bytes(), Some(b"MKT*".as_slice()), "a protein document can paste it");
+        // The same clipboard, now over a DNA document: not a nucleotide paste.
+        s.clipboard.target = Molecule::Dna;
+        sync_from_os(&mut s);
+        assert!(s.clipboard.is_empty(), "a DNA document must not adopt amino acids as bases");
+        // And back again.
+        s.clipboard.target = Molecule::Protein;
+        sync_from_os(&mut s);
+        assert_eq!(s.clipboard.bytes(), Some(b"MKT*".as_slice()));
+        // Copying bases afterwards replaces it, for any document.
+        set_slice_cache(&mut s.clipboard, rich_slice());
+        s.clipboard.target = Molecule::Dna;
+        sync_from_os(&mut s);
+        assert!(!s.clipboard.is_empty());
+        test_os::clear();
+
+        // Without a system clipboard (memory only) it works the same.
+        let mut m = AppState::default();
+        assert!(m.clipboard.memory_only());
+        set_plain_export(&mut m.clipboard, "MKT*");
+        m.clipboard.target = Molecule::Protein;
+        sync_from_os(&mut m);
+        assert_eq!(m.clipboard.bytes(), Some(b"MKT*".as_slice()));
+        m.clipboard.target = Molecule::Dna;
+        sync_from_os(&mut m);
+        assert!(m.clipboard.is_empty());
+    }
+
+    /// Text copied from another program is read as the alphabet of the document that was
+    /// current when it was first seen; switching to a document of the other kind must read it
+    /// again (a plasmid pasted from Benchling after a protein document was refused as protein).
+    #[test]
+    fn foreign_text_is_read_again_for_the_document_pasted_into() {
+        use seqforge_core::Molecule;
+        let mut s = state_gui();
+        s.clipboard.target = Molecule::Protein;
+        test_os::foreign_write("GATTACAGATTACA");
+        sync_from_os(&mut s);
+        assert_eq!(s.clipboard.slice.as_ref().unwrap().molecule, Molecule::Protein);
+        s.clipboard.target = Molecule::Dna;
+        sync_from_os(&mut s);
+        let slice = s.clipboard.slice.as_ref().expect("bases");
+        assert_eq!(slice.molecule, Molecule::Dna, "the plasmid gets DNA, not residues");
+        assert_eq!(slice.bytes(), b"GATTACAGATTACA");
         test_os::clear();
     }
 

@@ -81,7 +81,7 @@ impl AppEvent {
                 selection: Some(sel),
             } => {
                 let (s, e) = sel.ordered();
-                format!("sel {s}–{e}")
+                format!("sel {}–{e}", s + 1)
             }
             AppEvent::SelectionChanged { selection: None } => "selection cleared".to_owned(),
             AppEvent::SearchCompleted { hits } => format!("found {hits}"),

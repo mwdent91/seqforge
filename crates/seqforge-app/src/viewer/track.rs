@@ -16,8 +16,7 @@ use std::hash::{Hash, Hasher};
 
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2};
 use seqforge_core::{
-    Annotations, CutSite, Feature, FeatureId, FeatureKind, MethylState, PrimerId, SearchHit,
-    Selection, Strand,
+    Annotations, CutSite, Feature, FeatureId, MethylState, PrimerId, SearchHit, Selection, Strand,
 };
 
 use crate::command::AppCommand;
@@ -46,6 +45,12 @@ pub(crate) enum Hit {
     Orf(OrfPromote),
     /// Translation codon cell — the codon's forward nt range.
     Codon(std::ops::Range<usize>),
+    /// A whole reading-frame lane: the forward nt range of everything it translates
+    /// (double-click a residue with no ORF or feature under it selects this).
+    Lane(std::ops::Range<usize>),
+    /// The letter band of the sequence itself (both strands). Only used to pick
+    /// the pointer shape — nothing acts on it.
+    Sequence,
     /// Primer arrow — carries the stable [`PrimerId`] directly (decision 12/14;
     /// primers are greenfield, so no positional-index legacy to mirror).
     Primer(PrimerId),
@@ -86,6 +91,16 @@ impl Hit {
         } else {
             None
         }
+    }
+    pub fn as_lane(&self) -> Option<std::ops::Range<usize>> {
+        if let Hit::Lane(c) = self {
+            Some(c.clone())
+        } else {
+            None
+        }
+    }
+    pub fn as_sequence(&self) -> Option<()> {
+        matches!(self, Hit::Sequence).then_some(())
     }
     pub fn as_primer(&self) -> Option<PrimerId> {
         if let Hit::Primer(id) = self {
@@ -169,13 +184,15 @@ pub(crate) fn greedy_stack(ranges: &[(usize, usize)]) -> (Vec<usize>, usize) {
 /// One cut-label group: co-located restriction sites (shared `cut_pos`) that
 /// share a single leader tick and stack their names vertically. `members` are
 /// indices into `cut_sites`, kept individually addressable (hover/click) even
-/// though they render as a set. `base_line` is the group's first label line
-/// within the cut band (line 0 = topmost).
+/// though they render as a set. `bottom_px` is how far above the sequence side
+/// of the primer band the group's lowest name sits (`0` = directly above the
+/// sequence's top pad; higher where primers or neighbouring names are in the
+/// way). Its names stack upward from there, the first member on top.
 #[derive(Debug, Clone)]
 pub(crate) struct CutGroup {
     pub cut_pos: usize,
     pub members: Vec<usize>,
-    pub base_line: usize,
+    pub bottom_px: f32,
 }
 
 /// Layout decisions for one block.
@@ -195,8 +212,13 @@ pub(crate) struct BlockLayout {
     /// their names stack vertically under a single leader tick instead of each
     /// taking its own scattered row.
     pub cut_groups: Vec<CutGroup>,
-    /// Total label lines across all groups (the cut-band height, in rows).
+    /// How many name lines the tallest column of enzyme names rises (the highest
+    /// name's top, in rows above the sequence side of the primer band).
+    #[allow(dead_code)] // read by the layout tests
     pub cut_band_lines: usize,
+    /// Height of the cut track: how far the names rise **above the primer band**
+    /// (`0` when they all fit beside/below its top).
+    pub cut_band_h: f32,
     /// `(primer_idx, row_in_block)` for **forward** primers overlapping this
     /// block (band above the top strand). `primer_idx` is a within-frame
     /// positional index into `Annotations::primers()`.
@@ -257,14 +279,32 @@ pub(crate) fn build_block_layouts(
         for (i, f) in annotations.iter().enumerate() {
             // Hidden features (source by default, or user-toggled) reserve no
             // stack row and are thus neither painted nor hit-tested downstream.
-            if !visibility.visible(FeatureKind::classify(&f.raw_kind), f.id) {
+            if !visibility.visible(&f.raw_kind, f.id) {
                 continue;
             }
             let bounds = f.bounds(seq_len);
-            if bounds.start < block_end && bounds.end > block_start {
-                feat_idx_list.push(i);
-                feat_ranges.push((bounds.start.max(block_start), bounds.end.min(block_end)));
+            let bar_here = bounds.start < block_end && bounds.end > block_start;
+            // A run-on translation extends past the bar, so it claims its columns
+            // too (a neighbor restacks instead of overlapping the residues) and
+            // can put a feature in blocks the bar itself never reaches.
+            let runon_here = trans
+                .and_then(|tc| tc.feature_aa(f.id))
+                .and_then(|aa| aa.runon_range_in(block_start, block_end));
+            if !bar_here && runon_here.is_none() {
+                continue;
             }
+            let mut lo = usize::MAX;
+            let mut hi = 0usize;
+            if bar_here {
+                lo = bounds.start.max(block_start);
+                hi = bounds.end.min(block_end);
+            }
+            if let Some((s, e)) = runon_here {
+                lo = lo.min(s);
+                hi = hi.max(e);
+            }
+            feat_idx_list.push(i);
+            feat_ranges.push((lo, hi));
         }
         let (feat_local_rows, n_feat_rows) = greedy_stack(&feat_ranges);
         let feat_rows: Vec<(usize, usize)> = feat_idx_list
@@ -275,7 +315,10 @@ pub(crate) fn build_block_layouts(
 
         // Variable feature-row heights: a row gains an AA sub-row iff one of its
         // features carries a (non-empty) CDS translation (T3 / editor 14e C2).
+        // A row also gains a guide line when a run-on translation touches this
+        // block (the dashed "in frame with …" line under the residues).
         let mut row_has_aa = vec![false; n_feat_rows];
+        let mut row_has_guide = vec![false; n_feat_rows];
         if let Some(tc) = trans {
             for (&idx, &row) in feat_idx_list.iter().zip(&feat_local_rows) {
                 let id = annotations
@@ -285,13 +328,22 @@ pub(crate) fn build_block_layouts(
                 if tc.feature_has_aa(id) {
                     row_has_aa[row] = true;
                 }
+                if tc
+                    .feature_aa(id)
+                    .is_some_and(|aa| aa.runon_range_in(block_start, block_end).is_some())
+                {
+                    row_has_guide[row] = true;
+                }
             }
         }
         let mut feat_row_offsets = Vec::with_capacity(n_feat_rows);
         let mut fy = 0.0f32;
-        for &has_aa in &row_has_aa {
+        for (&has_aa, &has_guide) in row_has_aa.iter().zip(&row_has_guide) {
             feat_row_offsets.push(fy);
-            fy += style.annot_row_h + if has_aa { style.aa_row_h } else { 0.0 };
+            fy += style.annot_row_h
+                + if has_aa { style.aa_row_h } else { 0.0 }
+                + if has_guide { style.aa_row_h } else { 0.0 }
+                + style.track_gap;
         }
         let feat_band_h = fy;
 
@@ -323,48 +375,89 @@ pub(crate) fn build_block_layouts(
                 (pos.saturating_sub(1), *pos + full_bases)
             })
             .collect();
-        let (group_rows, n_group_rows) = greedy_stack(&group_ranges);
-        // Per-row height = tallest group in that row; line offset = prefix sum.
-        let mut row_heights = vec![0usize; n_group_rows];
-        for (gi, &row) in group_rows.iter().enumerate() {
-            row_heights[row] = row_heights[row].max(groups[gi].1.len());
+        // Primers overlapping this block, stacked **per strand** into their own
+        // band: forward above the top strand, reverse below the bottom strand.
+        // A detached primer (`binding = None`) draws nowhere (panel-only), so it
+        // is skipped here. `primer_idx` is the positional index into `primers()`.
+        let (primer_fwd_rows, n_fwd_rows, fwd_extents) =
+            stack_primers(annotations, block_start, block_end, Strand::Forward);
+        let (primer_rev_rows, n_rev_rows, _) =
+            stack_primers(annotations, block_start, block_end, Strand::Reverse);
+        let primer_fwd_band_h = n_fwd_rows as f32 * style.primer_row_h;
+        let primer_rev_band_h = n_rev_rows as f32 * style.primer_row_h;
+
+        // Enzyme names sit as close to the sequence as what is under them allows.
+        // The forward-primer band is only in the way *where a primer is*, so a
+        // name over bare sequence drops into it rather than riding above the
+        // whole band. `skyline[c]` is how high the primers reach above the band's
+        // floor at column `c` (row 0 of the band is its top, so a primer in row
+        // `r` of `n` reaches `n - r` rows up).
+        let block_len = block_end.saturating_sub(block_start);
+        let mut skyline = vec![0.0f32; block_len + 1];
+        for (&(_, row), &(lo, hi)) in primer_fwd_rows.iter().zip(&fwd_extents) {
+            let reach = (n_fwd_rows - row) as f32 * style.primer_row_h;
+            for c in lo..hi.min(block_end + 1) {
+                let i = c - block_start;
+                skyline[i] = skyline[i].max(reach);
+            }
         }
-        let mut row_line_offset = vec![0usize; n_group_rows];
-        let mut acc = 0usize;
-        for (r, h) in row_heights.iter().enumerate() {
-            row_line_offset[r] = acc;
-            acc += h;
+        // Place the groups left to right, each as low as the primers beneath it
+        // and the groups already placed beside it allow.
+        let label_h = |g: &(usize, Vec<usize>)| g.1.len() as f32 * style.cut_label_row_h;
+        let mut by_x: Vec<usize> = (0..groups.len()).collect();
+        by_x.sort_by_key(|&i| group_ranges[i].0);
+        let mut bottoms = vec![0.0f32; groups.len()];
+        let mut placed: Vec<(usize, usize, f32, f32)> = Vec::new(); // x0, x1, bottom, top
+        for gi in by_x {
+            let (x0, x1) = group_ranges[gi];
+            let h = label_h(&groups[gi]);
+            let c0 = x0.saturating_sub(block_start).min(block_len);
+            let c1 = x1.saturating_sub(block_start).clamp(c0 + 1, block_len + 1);
+            let mut bottom = skyline[c0..c1].iter().copied().fold(0.0f32, f32::max);
+            loop {
+                let mut raised = false;
+                for &(px0, px1, pb, pt) in &placed {
+                    if px0 < x1 && x0 < px1 && bottom < pt && pb < bottom + h {
+                        bottom = pt;
+                        raised = true;
+                    }
+                }
+                if !raised {
+                    break;
+                }
+            }
+            placed.push((x0, x1, bottom, bottom + h));
+            bottoms[gi] = bottom;
         }
-        let cut_band_lines = acc;
+        let max_top = placed.iter().map(|p| p.3).fold(0.0f32, f32::max);
+        let cut_band_lines = (max_top / style.cut_label_row_h).round() as usize;
         let cut_groups: Vec<CutGroup> = groups
             .into_iter()
             .enumerate()
             .map(|(gi, (cut_pos, members))| CutGroup {
                 cut_pos,
                 members,
-                base_line: row_line_offset[group_rows[gi]],
+                bottom_px: bottoms[gi],
             })
             .collect();
-
-        // Primers overlapping this block, stacked **per strand** into their own
-        // band: forward above the top strand, reverse below the bottom strand.
-        // A detached primer (`binding = None`) draws nowhere (panel-only), so it
-        // is skipped here. `primer_idx` is the positional index into `primers()`.
-        let (primer_fwd_rows, n_fwd_rows) =
-            stack_primers(annotations, block_start, block_end, Strand::Forward);
-        let (primer_rev_rows, n_rev_rows) =
-            stack_primers(annotations, block_start, block_end, Strand::Reverse);
-        let primer_fwd_band_h = n_fwd_rows as f32 * style.primer_row_h;
-        let primer_rev_band_h = n_rev_rows as f32 * style.primer_row_h;
-
-        let cut_label_h = cut_band_lines as f32 * style.cut_label_row_h;
+        // The cut track only needs the height by which the names rise above the
+        // primer band; the rest of them live inside it.
+        let cut_label_h = (max_top - primer_fwd_band_h).max(0.0);
         let occupied_above = cut_label_h + primer_fwd_band_h;
-        let seq_top_pad = (style.min_above_sequence - occupied_above).max(0.0);
+        let mut seq_top_pad = (style.min_above_sequence - occupied_above).max(0.0);
+        // However many rows of enzyme names are stacked, the leader line from the
+        // lowest one to the sequence is never shorter than `cut_min_leader`, so
+        // it can always be seen (it used to shrink to nothing under a full band).
+        if cut_band_lines > 0 {
+            seq_top_pad = seq_top_pad.max(style.cut_min_leader);
+        }
+        // The antibody-numbering band of a protein sits in the space above its residues.
+        seq_top_pad = seq_top_pad.max(style.numbering_h);
         let height = cut_label_h
             + style.ruler_h
             + primer_fwd_band_h
             + seq_top_pad
-            + style.strand_h * 2.0
+            + style.strand_h * style.strand_rows()
             + primer_rev_band_h
             + trans_band_h
             + feat_band_h
@@ -377,6 +470,7 @@ pub(crate) fn build_block_layouts(
             feat_band_h,
             cut_groups,
             cut_band_lines,
+            cut_band_h: cut_label_h,
             primer_fwd_rows,
             primer_fwd_band_h,
             primer_rev_rows,
@@ -411,12 +505,15 @@ pub(crate) fn primer_tail_cols(p: &seqforge_core::Primer) -> usize {
     p.sequence.len().saturating_sub(b.len)
 }
 
+/// `(primer index, row)` pairs, the row count, and each primer's drawn column range.
+type PrimerStack = (Vec<(usize, usize)>, usize, Vec<(usize, usize)>);
+
 fn stack_primers(
     annotations: &Annotations,
     block_start: usize,
     block_end: usize,
     band: Strand,
-) -> (Vec<(usize, usize)>, usize) {
+) -> PrimerStack {
     let want_rev = matches!(band, Strand::Reverse);
     let mut idx_list: Vec<usize> = Vec::new();
     let mut ranges: Vec<(usize, usize)> = Vec::new();
@@ -445,7 +542,7 @@ fn stack_primers(
         }
     }
     let (rows, n_rows) = greedy_stack(&ranges);
-    (idx_list.into_iter().zip(rows).collect(), n_rows)
+    (idx_list.into_iter().zip(rows).collect(), n_rows, ranges)
 }
 
 // ── Layout memoization (T4 perf) ───────────────────────────────────────────────
@@ -507,8 +604,11 @@ fn dims_fingerprint(style: &Style) -> u64 {
         style.annot_row_h,
         style.cut_label_row_h,
         style.aa_row_h,
+        style.track_gap,
+        style.cut_min_leader,
         style.primer_row_h,
         style.block_gap,
+        style.numbering_h,
     ] {
         v.to_bits().hash(&mut h);
     }
@@ -605,23 +705,44 @@ pub(crate) fn primer_body_rect(
 
 // ── Shared render style ────────────────────────────────────────────────────────
 
-/// Resolved per-frame sizing, fonts, and colours shared by every track.
+/// Resolved per-frame sizing, fonts, and colors shared by every track.
 /// Built once in `SequenceView::show` from `Config` + `Theme` and borrowed
 /// read-only through [`BlockCtx`].
 #[derive(Debug, Clone)]
 pub(crate) struct Style {
     // sizing
+    /// Advance of one base column, **including** `letter_spacing`.
     pub char_width: f32,
     pub char_height: f32,
+    /// Extra pixels after each base letter (`font.letter_spacing`). Already
+    /// inside `char_width`; kept so the letters can be centered in their column.
+    pub letter_spacing: f32,
     pub label_char_w: f32,
     pub ruler_h: f32,
     pub strand_h: f32,
     pub annot_row_h: f32,
     pub cut_label_row_h: f32,
     pub aa_row_h: f32,
+    /// Extra space between stacked feature rows and between translation lanes
+    /// (`editor.track_spacing`). Added where rows stack, never inside a row, so
+    /// bars and residue cells keep their size.
+    pub track_gap: f32,
+    /// Shortest leader line (px) from the lowest enzyme name to the sequence
+    /// (`editor.cut_site_spacing`).
+    pub cut_min_leader: f32,
     /// Height of one primer-arrow stack row (arrow body + tail lift-off).
     pub primer_row_h: f32,
     pub block_gap: f32,
+    /// A protein draws one row of residues (no complement strand).
+    pub protein: bool,
+    /// Height of the antibody-numbering band above a protein's residues (0 = off).
+    pub numbering_h: f32,
+    /// Name each domain in the band.
+    pub numbering_regions: bool,
+    /// The colors of the numbering band.
+    pub numbering_colours: crate::viewer::numbering::NumberingColours,
+    /// How residue letters are colored (protein only).
+    pub residue_palette: crate::viewer::residue::ResiduePalette,
     /// Floor clearance above the dual strand (see `EditorSettings::min_above_sequence`).
     pub min_above_sequence: f32,
     pub line_width: usize,
@@ -630,20 +751,37 @@ pub(crate) struct Style {
     pub font_id: FontId,
     pub small_font: FontId,
     pub ruler_font: FontId,
-    // colours
+    // colors
     pub text_color: Color32,
     pub selection_color: Color32,
-    /// Neutral grey wash for a hovered primer/enzyme footprint (see
+    /// Neutral gray wash for a hovered primer/enzyme footprint (see
     /// `UiColors::hover_wash`); distinct from `selection_color` by hue.
     pub hover_wash: Color32,
     pub cursor_color: Color32,
     pub cut_site_color: Color32,
+    /// Enzyme-name text color (theme `cut_label`, else `cut_site`).
+    pub cut_label_color: Color32,
+    /// Hovered-site overlay color — cut lines + arrows (theme `cut_hover`, else
+    /// `cut_site`).
+    pub cut_hover_color: Color32,
     pub label_text_light: Color32,
     pub label_text_dark: Color32,
     pub ruler_text: Color32,
+    /// Color of the rail between the strands (theme `strand_rail`); `None` =
+    /// the sequence ink, dimmed.
+    pub strand_rail_color: Option<Color32>,
+    /// Color of the `5'` / `3'` designators (theme `strand_label`); `None` =
+    /// the sequence ink, dimmed.
+    pub strand_label_color: Option<Color32>,
     pub aa_stop: Color32,
     pub aa_start: Color32,
-    pub orf_wash: Color32,
+    /// ORF wash on the forward strand (5'→3', +1…+3 lanes).
+    pub orf_forward: Color32,
+    /// ORF wash on the reverse strand (3'→5', −1…−3 lanes).
+    pub orf_reverse: Color32,
+    /// User-chosen translation color (residues, run-on, codon outlines, the
+    /// dashed guide + label). `None` = legacy: `text_color` at reduced opacity.
+    pub aa_text: Option<Color32>,
     /// Amber accent for a primer's mismatched annealed bases.
     pub primer_mismatch: Color32,
     /// Green wash behind added bases in staged diff preview.
@@ -691,6 +829,9 @@ pub(crate) struct BlockCtx<'a> {
     pub added: Option<(usize, usize)>,
     pub deleted: Option<(usize, usize)>,
     pub selection: Option<Selection>,
+    /// The bottom strand's selected span when it differs from `selection` (a cut
+    /// fragment between enzymes that leave overhangs); `None` = the same as the top.
+    pub selection_bottom: Option<(usize, usize)>,
     pub selected_feature: Option<FeatureId>,
     /// The selected primer *object* (id), if any. Drives the PrimerTrack's
     /// selected-emphasis pass over the oligo's own drawn bases (annealed body +
@@ -707,13 +848,15 @@ pub(crate) struct BlockCtx<'a> {
     /// footprint or a hovered enzyme's recognition site — plus which strand
     /// row(s) to wash. Paint-time only, ephemeral (no `Selection`, no command,
     /// no undo); the Sequence track washes it in the neutral `style.hover_wash`
-    /// grey, behind the strand glyphs and any real selection. A primer is
+    /// gray, behind the strand glyphs and any real selection. A primer is
     /// single-stranded (`Top` for Forward, `Bottom` for Reverse — matching its
     /// arrow band); an enzyme recognition site is genuinely double-stranded
     /// (`Both`). One wash path serves both nouns.
     pub hover_footprint: Option<(usize, usize, FootprintStrands)>,
     /// Per-block stacking decisions (feature rows / cut rows).
     pub layout: &'a BlockLayout,
+    /// The antibody numbering of a protein, when switched on.
+    pub numbering: Option<&'a crate::viewer::numbering::NumberingCache>,
 }
 
 /// Per-track geometry within one block. Carries the Sequence track's strand
@@ -767,7 +910,15 @@ pub(crate) struct TrackStack {
 impl TrackStack {
     /// The fixed T2 stack. Position-owned tracks (Ruler, CutSites, Translation)
     /// are migrated; Sequence + Features delegate to legacy core paint.
+    #[cfg(test)]
     pub fn new() -> Self {
+        Self::for_molecule(false)
+    }
+
+    /// The stack for a DNA (`false`) or protein (`true`) document. A protein's ruler
+    /// sits directly under its one row of residues and rail, ahead of the features
+    /// (rail, numbers, features); DNA keeps the ruler below the annotations.
+    pub fn for_molecule(protein: bool) -> Self {
         use super::tracks::{
             cut_sites::CutSitesTrack,
             features::FeaturesTrack,
@@ -782,7 +933,7 @@ impl TrackStack {
         // codon-aligned Translation band hugs the bases, then reverse primers,
         // then Features, then the position Ruler outermost — numbers caption the
         // whole block (Benchling).
-        let tracks: Vec<Box<dyn Track>> = vec![
+        let mut tracks: Vec<Box<dyn Track>> = vec![
             Box::new(CutSitesTrack),      // 0 (== CUT_SITES_TRACK)
             Box::new(PrimerForwardTrack), // 1
             Box::new(SequenceTrack),      // 2 (== SEQUENCE_TRACK)
@@ -791,6 +942,9 @@ impl TrackStack {
             Box::new(FeaturesTrack),      // 5
             Box::new(RulerTrack),         // 6 — below annotations
         ];
+        if protein {
+            tracks.swap(5, 6); // numbers above the features
+        }
         // Paint cut-site staples last so they overlay strands / translation.
         let paint_order: Vec<usize> = (0..tracks.len())
             .filter(|&i| i != CUT_SITES_TRACK)
@@ -925,21 +1079,67 @@ pub(crate) fn search_hit_color(theme: &Theme, strand: Strand) -> Color32 {
     }
 }
 
+impl Style {
+    /// Rows of letters: two strands for DNA, one row of residues for a protein.
+    pub fn strand_rows(&self) -> f32 {
+        if self.protein { 1.0 } else { 2.0 }
+    }
+
+    /// The ORF wash for a lane reading `strand`: forward ORFs and reverse ORFs
+    /// are drawn in different colors so the two directions read apart.
+    pub fn orf_wash(&self, strand: Strand) -> Color32 {
+        match strand {
+            Strand::Reverse => self.orf_reverse,
+            _ => self.orf_forward,
+        }
+    }
+}
+
+/// One strand's letters as a single galley. `strand_color`, when set, replaces
+/// the per-base A/T/G/C colors for the whole strand; `alpha` then dims either.
 pub(crate) fn build_strand_galley(
     painter: &Painter,
     bases: &[u8],
     font_id: &FontId,
+    letter_spacing: f32,
     alpha: f32,
+    strand_color: Option<Color32>,
     theme: &Theme,
 ) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::default();
     for &b in bases {
+        let base = strand_color.unwrap_or_else(|| theme.bases.for_base(b));
+        // Each base is its own section (its own color), and egui applies
+        // `extra_letter_spacing` only *within* a section — so the space goes in
+        // as each section's leading space instead.
         job.append(
             &(b.to_ascii_uppercase() as char).to_string(),
-            0.0,
+            letter_spacing,
             egui::text::TextFormat {
                 font_id: font_id.clone(),
-                color: theme.bases.for_base(b).gamma_multiply(alpha),
+                color: base.gamma_multiply(alpha),
+                ..Default::default()
+            },
+        );
+    }
+    painter.layout_job(job)
+}
+
+/// A protein's residues as a single galley, each letter colored by `style`'s scheme.
+pub(crate) fn build_residue_galley(
+    painter: &Painter,
+    residues: &[u8],
+    style: &Style,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::default();
+    for &aa in residues {
+        let colour = style.residue_palette.colour(aa);
+        job.append(
+            &(aa.to_ascii_uppercase() as char).to_string(),
+            style.letter_spacing,
+            egui::text::TextFormat {
+                font_id: style.font_id.clone(),
+                color: colour,
                 ..Default::default()
             },
         );
@@ -984,7 +1184,7 @@ pub(crate) fn fit_label(
 }
 
 /// Draw a feature label according to the `label_overflow` policy.
-/// Contrast is guaranteed by the WCAG-aware text colour picker at the
+/// Contrast is guaranteed by the WCAG-aware text color picker at the
 /// call site, so no outline is needed.
 pub(crate) fn paint_feature_label(
     painter: &Painter,
@@ -1009,7 +1209,7 @@ pub(crate) fn paint_feature_label(
 
 // ── Amino-acid lane rendering (shared by Translation + Features tracks) ─────────
 
-/// Paint one AA lane's codon outlines + centred residue glyphs at `lane_y`.
+/// Paint one AA lane's codon outlines + centered residue glyphs at `lane_y`.
 /// Shared by the Translation track (global frame lanes) and the Features track
 /// (per-CDS sub-rows). ORF wash + lane labels are the caller's concern.
 ///
@@ -1038,8 +1238,12 @@ pub(crate) fn paint_aa_lane(
     show_orfs: bool,
     sel: Option<(usize, usize)>,
 ) {
-    let text_color = style.text_color;
-    let aa_normal = text_color.gamma_multiply(0.72);
+    // `text_color` is the base for selected residues and codon outlines; a
+    // user-chosen translation color replaces both it and the dimmed default.
+    let text_color = style.aa_text.unwrap_or(style.text_color);
+    let aa_normal = style
+        .aa_text
+        .unwrap_or_else(|| style.text_color.gamma_multiply(0.72));
     let char_width = style.char_width;
     let aa_row_h = style.aa_row_h;
     for g in glyphs {
@@ -1073,18 +1277,14 @@ pub(crate) fn paint_aa_lane(
             );
         }
         // Residue color: full strength when selected (reinforces the wash),
-        // dimmed otherwise. ORF start/stop keep their semantic hue either way.
-        let color = if show_orfs {
-            match g.kind {
-                AaKind::Stop => style.aa_stop,
-                AaKind::Start => style.aa_start,
-                AaKind::Normal if selected => text_color,
-                AaKind::Normal => aa_normal,
-            }
-        } else if selected {
-            text_color
-        } else {
-            aa_normal
+        // dimmed otherwise. A stop codon is always a plain red `*` (the theme's
+        // stop color, no background, even when run on past a feature's end);
+        // start codons take their hue only while ORFs are shown.
+        let color = match g.kind {
+            AaKind::Stop => style.aa_stop,
+            AaKind::Start if show_orfs => style.aa_start,
+            _ if selected => text_color,
+            _ => aa_normal,
         };
         // Codon cell spanning the residue's 3 nucleotides (clamped to the block
         // at a wrap). The outline groups the codon and marks the click target
@@ -1144,6 +1344,86 @@ pub(crate) fn aa_codon_hits(
     }
 }
 
+/// Dashed "in frame with <feature>" guide under a run-on translation, within
+/// one block: a dashed line over the run-on columns `[run_start, run_end)`, an
+/// arrowhead at the reading direction's end (right for forward, left for
+/// reverse), and a centered label when it fits. Repeats on every wrapped line
+/// the run-on crosses and stops at the stop codon, since the range is exactly
+/// the run-on's codons.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_runon_guide(
+    painter: &Painter,
+    style: &Style,
+    block_start: usize,
+    seq_x0: f32,
+    guide_y: f32,
+    run_start: usize,
+    run_end: usize,
+    strand: Strand,
+    feature_label: &str,
+) {
+    let cw = style.char_width;
+    let x0 = seq_x0 + (run_start - block_start) as f32 * cw;
+    let x1 = seq_x0 + (run_end - block_start) as f32 * cw;
+    if x1 - x0 < 6.0 {
+        return;
+    }
+    let y = guide_y + style.aa_row_h * 0.5;
+    let color = style
+        .aa_text
+        .unwrap_or_else(|| style.text_color.gamma_multiply(0.45));
+    let stroke = Stroke::new(1.0, color);
+    let dashed = |painter: &Painter, a: f32, b: f32| {
+        if b - a > 1.0 {
+            painter.extend(egui::Shape::dashed_line(
+                &[Pos2::new(a, y), Pos2::new(b, y)],
+                stroke,
+                3.0,
+                3.0,
+            ));
+        }
+    };
+
+    // Label, centered on the run-on within this block, when it fits with room
+    // either side for the line and arrowhead.
+    let text = if feature_label.is_empty() {
+        "(in frame)".to_string()
+    } else {
+        format!("(in frame with {feature_label})")
+    };
+    let galley = painter.layout_no_wrap(text, style.small_font.clone(), color);
+    let label_w = galley.size().x;
+    let gap = 6.0;
+    if label_w + 2.0 * gap + 24.0 < x1 - x0 {
+        let mid = (x0 + x1) * 0.5;
+        let (lx0, lx1) = (mid - label_w * 0.5 - gap, mid + label_w * 0.5 + gap);
+        dashed(painter, x0, lx0);
+        dashed(painter, lx1, x1);
+        painter.galley(
+            Pos2::new(mid - label_w * 0.5, y - galley.size().y * 0.5),
+            galley,
+            color,
+        );
+    } else {
+        dashed(painter, x0, x1);
+    }
+
+    // Arrowhead at the 3′ (reading) end.
+    let head = 4.0;
+    let (tip, back) = match strand {
+        Strand::Reverse => (x0, x0 + head),
+        _ => (x1, x1 - head),
+    };
+    painter.add(egui::Shape::line(
+        vec![
+            Pos2::new(back, y - head * 0.75),
+            Pos2::new(tip, y),
+            Pos2::new(back, y + head * 0.75),
+        ],
+        stroke,
+    ));
+}
+
 // ── Feature context menu plumbing (shared by show + Features track) ─────────────
 
 /// Snapshot of a right-clicked feature, driving the annotation-bar context
@@ -1164,7 +1444,7 @@ pub(crate) struct FeatureContext {
 
 impl FeatureContext {
     /// Build a full context snapshot from a feature (right-click / secondary).
-    pub fn from_feature(f: &Feature, len: usize) -> Self {
+    pub fn from_feature(f: &Feature, len: usize, is_cds: bool) -> Self {
         let span = f.bounds(len);
         FeatureContext {
             id: f.id,
@@ -1172,7 +1452,7 @@ impl FeatureContext {
             end: span.end,
             strand: f.strand,
             label: f.label.clone(),
-            is_cds: matches!(FeatureKind::classify(&f.raw_kind), FeatureKind::Cds),
+            is_cds,
             codon_start: f
                 .qualifiers
                 .get("codon_start")
@@ -1219,8 +1499,12 @@ pub(crate) fn screen_to_seq(
         return None;
     }
     let block_idx = y_to_block(rel_y, block_offsets)?;
-    let col = (rel_x / char_width) as usize;
-    if col >= line_width {
+    // The nearest *boundary* between two bases, as in a text editor: the pointer on
+    // the right half of the last base is the end of the sequence, so a drag that
+    // starts there (right to left) takes that base. A boundary at the right edge of
+    // a line is the start of the next one.
+    let col = (rel_x / char_width).round() as usize;
+    if col > line_width {
         return None;
     }
     // Empty buffer: any in-block column maps to the sole insert point.
@@ -1230,6 +1514,34 @@ pub(crate) fn screen_to_seq(
     }
     let p = block_idx * line_width + col;
     if p > seq_len { None } else { Some(p) }
+}
+
+/// Screen → the 0-based residue *under* the pointer (not the nearest boundary, as
+/// [`screen_to_seq`] gives): `None` outside the letters or past the end.
+pub(crate) fn screen_to_residue(
+    pos: Pos2,
+    rect: Rect,
+    char_width: f32,
+    line_width: usize,
+    seq_len: usize,
+    block_offsets: &[f32],
+    left_margin: f32,
+) -> Option<usize> {
+    let rel_x = pos.x - rect.min.x - left_margin;
+    let rel_y = pos.y - rect.min.y;
+    if rel_x < 0.0 || rel_y < 0.0 {
+        return None;
+    }
+    let block_idx = y_to_block(rel_y, block_offsets)?;
+    let col = (rel_x / char_width).floor() as usize;
+    let p = block_idx * line_width + col;
+    (col < line_width && p < seq_len).then_some(p)
+}
+
+/// A plain style for tests elsewhere in the viewer.
+#[cfg(test)]
+pub(crate) fn test_style_for_numbering() -> Style {
+    tests::test_style()
 }
 
 #[cfg(test)]
@@ -1243,20 +1555,57 @@ mod tests {
     };
     use seqforge_core::{Annotations, Feature, Primer, Strand};
 
-    /// A plausible `Style` for geometry tests (exact colours/fonts irrelevant).
-    fn test_style() -> Style {
+    /// A plausible `Style` for geometry tests (exact colors/fonts irrelevant).
+    /// Letter spacing must land on the column grid: a strand of `n` bases is
+    /// exactly `n * (glyph advance + spacing)` wide, so letters stay under the
+    /// ruler ticks, features and cut sites, which all use that column width.
+    #[test]
+    fn strand_letters_advance_by_exactly_one_spaced_column() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        let font = FontId::monospace(13.0);
+        let bases = b"ACGTTGCAACGTTGCAACGTTGCAACGTTGCA".repeat(4);
+        let mut widths = Vec::new();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            for spacing in [0.0, 1.0, 3.0] {
+                let g = build_strand_galley(&painter, &bases, &font, spacing, 1.0, None, &theme);
+                widths.push(g.rect.width());
+            }
+        });
+        let n = bases.len() as f32;
+        let advance = widths[0] / n;
+        for (w, spacing) in widths.iter().zip([0.0, 1.0, 3.0]) {
+            let per_column = w / n;
+            assert!(
+                (per_column - (advance + spacing)).abs() < 0.02,
+                "spacing {spacing}: column {per_column} vs expected {}",
+                advance + spacing
+            );
+        }
+    }
+
+    pub(super) fn test_style() -> Style {
         let c = Color32::WHITE;
         Style {
             char_width: 8.0,
             char_height: 14.0,
+            letter_spacing: 0.0,
             label_char_w: 6.0,
             ruler_h: 12.0,
             strand_h: 16.0,
             annot_row_h: 14.0,
             cut_label_row_h: 13.0,
             aa_row_h: 14.0,
+            track_gap: 0.0,
+            cut_min_leader: 12.0,
             primer_row_h: 14.0,
             block_gap: 10.0,
+            protein: false,
+            numbering_h: 0.0,
+            numbering_regions: true,
+            numbering_colours: Default::default(),
+            residue_palette: Default::default(),
             min_above_sequence: 32.0,
             line_width: 20,
             label_overflow: LabelOverflow::Truncate,
@@ -1268,12 +1617,18 @@ mod tests {
             hover_wash: c,
             cursor_color: c,
             cut_site_color: c,
+            cut_label_color: c,
+            cut_hover_color: c,
             label_text_light: c,
             label_text_dark: c,
             ruler_text: c,
+            strand_rail_color: None,
+            strand_label_color: None,
             aa_stop: c,
             aa_start: c,
-            orf_wash: c,
+            orf_forward: c,
+            orf_reverse: c,
+            aa_text: None,
             primer_mismatch: c,
             diff_add_bg: c,
             diff_del_bg: c,
@@ -1381,6 +1736,7 @@ mod tests {
                     &self.ann,
                     1,
                     self.display.clone(),
+                    false,
                 )
             });
             let trans_band_h = self
@@ -1428,12 +1784,14 @@ mod tests {
                 added: None,
                 deleted: None,
                 selection: None,
+                selection_bottom: None,
                 selected_feature: None,
                 selected_primer: None,
                 blink_on: false,
                 hovered_cut_site: None,
                 hover_footprint: None,
                 layout: self.layout(),
+                numbering: None,
             }
         }
 
@@ -1471,6 +1829,39 @@ mod tests {
         };
         let (layouts, _) = build_block_layouts(&ann, &[], 20, &style, &show_all, 0.0, None);
         assert_eq!(layouts[0].feat_rows.len(), 2, "source shown when un-hidden");
+    }
+
+    /// Two enzyme names too close to share a row stack into two, which used to
+    /// leave the lowest name's leader line with no length at all (`seq_top_pad`
+    /// is `min_above_sequence - occupied`, and a full band exhausts it).
+    #[test]
+    fn crowded_cut_labels_keep_a_visible_leader_line() {
+        let site = |name: &str, pos: usize| CutSite {
+            enzyme: name.into(),
+            pattern: "GGATCC".into(),
+            recognition: seqforge_core::Span::new(pos - 3, 6),
+            cut_pos: pos,
+            bottom_cut_pos: pos,
+        };
+        let sites = [site("NcoI", 10), site("BsaI", 11)];
+        let ann = Annotations::default();
+        let vis = crate::viewer::FeatureVisibility::default();
+        let mut style = test_style();
+        // Two rows of names fill the whole "space above the sequence" budget.
+        style.min_above_sequence = 2.0 * style.cut_label_row_h;
+        for leader in [6.0, 12.0, 20.0] {
+            style.cut_min_leader = leader;
+            let (layouts, _) = build_block_layouts(&ann, &sites, 40, &style, &vis, 0.0, None);
+            assert_eq!(layouts[0].cut_band_lines, 2, "the names stack");
+            assert!(
+                layouts[0].seq_top_pad >= leader,
+                "leader {} < min {leader}",
+                layouts[0].seq_top_pad
+            );
+        }
+        // No cut sites in a block: no leader is reserved.
+        let (layouts, _) = build_block_layouts(&ann, &[], 40, &style, &vis, 0.0, None);
+        assert!(layouts[0].seq_top_pad >= style.min_above_sequence - 0.01);
     }
 
     #[test]
@@ -1532,6 +1923,91 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn the_pointer_maps_to_the_nearest_boundary_so_the_last_base_can_be_dragged_from() {
+        let style = test_style();
+        let ann = Annotations::default();
+        let vis = crate::viewer::FeatureVisibility::default();
+        let (_l, offsets) = build_block_layouts(&ann, &[], 4, &style, &vis, 0.0, None);
+        let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(400.0, 100.0));
+        let at = |cols: f32| {
+            screen_to_seq(
+                Pos2::new(20.0 + style.char_width * cols, 5.0),
+                rect,
+                style.char_width,
+                style.line_width,
+                4,
+                &offsets,
+                20.0,
+            )
+        };
+        assert_eq!(at(3.2), Some(3), "left half of the last base: before it");
+        assert_eq!(
+            at(3.7),
+            Some(4),
+            "right half: the end, so a drag from here takes it"
+        );
+        assert_eq!(at(0.2), Some(0));
+        assert_eq!(at(0.8), Some(1));
+        assert_eq!(at(4.6), None, "well past the end is still nothing");
+    }
+
+    #[test]
+    fn a_protein_block_has_one_row_of_letters_where_dna_has_two() {
+        let dna = test_style();
+        let protein = Style {
+            protein: true,
+            ..test_style()
+        };
+        assert_eq!((dna.strand_rows(), protein.strand_rows()), (2.0, 1.0));
+        let ann = Annotations::default();
+        let vis = crate::viewer::FeatureVisibility::default();
+        let h = |st: &Style| build_block_layouts(&ann, &[], 40, st, &vis, 0.0, None).0[0].height;
+        assert!(
+            (h(&dna) - h(&protein) - dna.strand_h).abs() < 1e-3,
+            "the block loses exactly the complement row: {} vs {}",
+            h(&dna),
+            h(&protein)
+        );
+    }
+
+    /// The antibody-numbering band takes room above a protein's residues only when it is on,
+    /// and draws without disturbing the layout.
+    #[test]
+    fn the_numbering_band_takes_room_above_a_protein_only_when_on() {
+        let ann = Annotations::default();
+        let vis = crate::viewer::FeatureVisibility::default();
+        let h = |st: &Style| build_block_layouts(&ann, &[], 40, st, &vis, 0.0, None).0[0].height;
+        let off = Style { protein: true, ..test_style() };
+        let on = Style { protein: true, numbering_h: 60.0, ..test_style() };
+        // The default clearance above the residues is 32; the band needs 60.
+        assert!((h(&on) - h(&off) - 28.0).abs() < 1e-3, "{} vs {}", h(&on), h(&off));
+        // A band that fits in the clearance costs nothing.
+        let small = Style { protein: true, numbering_h: 20.0, ..test_style() };
+        assert!((h(&small) - h(&off)).abs() < 1e-3);
+
+        // Painting a numbered protein through the Sequence track.
+        let seq = b"APELLGGPSVFLFPPKPKDTL".to_vec();
+        let cache = crate::viewer::numbering::NumberingCache::build(
+            &[seq.as_slice(), &b"MISRTPEVTCVVVDVSHEDPEVKFNWYVDGVEVHNAKTKPREEQYNSTYRVVSVLTVLHQDWLNGKEYKCKVSNKALPAPIEKTISKAK"[..]].concat(),
+            crate::viewer::NumberingMode::Eu,
+            1,
+        );
+        let mut fx = BlockFixture::new(&seq);
+        fx.style = on.clone();
+        fx.refresh();
+        let mut ctx = fx.ctx();
+        ctx.numbering = Some(&cache);
+        let mut geom = fx.geom(0.0, 10.0);
+        geom.strand_top_y = 80.0;
+        let egui_ctx = egui::Context::default();
+        let _ = egui_ctx.run(egui::RawInput::default(), |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                SequenceTrack.paint(&ctx, &geom, ui.painter());
+            });
+        });
     }
 
     /// Co-location invariant: a track's `hit_rects` rect is the *same* geometry
@@ -1677,6 +2153,25 @@ mod tests {
         );
     }
 
+    /// A protein's ruler sits directly under its residues and ahead of the features;
+    /// a DNA document keeps it below them.
+    #[test]
+    fn a_protein_puts_the_ruler_before_the_features() {
+        let fx = BlockFixture::new(&[b'A'; 40]).features(vec![feat(1..30)]);
+        let ctx = fx.ctx();
+        // The ruler is the track whose height is exactly the ruler's.
+        let ruler_at = |stack: &TrackStack| {
+            stack
+                .tracks
+                .iter()
+                .position(|t| (t.block_height(&ctx) - fx.style.ruler_h).abs() < 1e-3)
+        };
+        let features_h = fx.layout().feat_band_h;
+        assert!(features_h > 0.0 && (features_h - fx.style.ruler_h).abs() > 1e-3);
+        assert_eq!(ruler_at(&TrackStack::for_molecule(false)), Some(6), "DNA");
+        assert_eq!(ruler_at(&TrackStack::for_molecule(true)), Some(5), "protein");
+    }
+
     /// The layout memo rebuilds only when an input changes: equal inputs →
     /// equal key (cache hit); a version / cut-site / wrap / display change →
     /// different key (rebuild).
@@ -1795,6 +2290,128 @@ mod tests {
         );
     }
 
+    /// A run-on translation claims the columns it covers: a feature sitting over
+    /// them restacks to its own row (no overlap with the residues), the guide
+    /// line adds a row height in blocks the run-on touches, and a block the bar
+    /// never reaches still gets the feature's row so the continuation has a home.
+    #[test]
+    fn runon_translation_claims_columns_and_guide_height() {
+        // CDS ATG AAA GGG (0..9, no stop) runs on through CCC×5 to TAA at 24..27.
+        // line_width = 20 → the run-on spans block 0 (9..20) and block 1 (20..27).
+        let mut seq = b"ATGAAAGGGCCCCCCCCCCCCCCCTAA".to_vec();
+        seq.resize(60, b'A');
+        let fx = BlockFixture::new(&seq)
+            .features(vec![
+                feat_kind(0..9, "CDS"),
+                feat_kind(12..18, "misc_feature"),
+            ])
+            .translation(TranslationDisplay {
+                show_cds: true,
+                ..Default::default()
+            });
+        let (annot, aa) = (fx.style.annot_row_h, fx.style.aa_row_h);
+
+        let b0 = &fx.layouts[0];
+        assert_eq!(b0.feat_rows.len(), 2);
+        assert_eq!(
+            b0.feat_row_offsets,
+            vec![0.0, annot + aa + aa],
+            "the misc feature sits over the run-on, so it restacks below the \
+             CDS row, which carries an AA row and a guide row"
+        );
+
+        let b1 = &fx.layouts[1];
+        assert_eq!(
+            b1.feat_rows.len(),
+            1,
+            "run-on alone keeps the CDS in block 1"
+        );
+        assert_eq!(b1.feat_band_h, annot + aa + aa);
+
+        // Block 2 is past the stop: nothing there.
+        assert!(fx.layouts[2].feat_rows.is_empty());
+    }
+
+    /// With the toggle off the same CDS is just a plain translated feature.
+    #[test]
+    fn runon_off_restores_plain_cds_rows() {
+        let mut seq = b"ATGAAAGGGCCCCCCCCCCCCCCCTAA".to_vec();
+        seq.resize(60, b'A');
+        let fx = BlockFixture::new(&seq)
+            .features(vec![
+                feat_kind(0..9, "CDS"),
+                feat_kind(12..18, "misc_feature"),
+            ])
+            .translation(TranslationDisplay {
+                show_cds: true,
+                show_runon: false,
+                ..Default::default()
+            });
+        let (annot, aa) = (fx.style.annot_row_h, fx.style.aa_row_h);
+        assert_eq!(fx.layouts[0].feat_rows.len(), 2);
+        // Disjoint from the bar → both share row 0 (height annot + aa).
+        assert_eq!(fx.layouts[0].feat_band_h, annot + aa);
+        assert!(fx.layouts[1].feat_rows.is_empty());
+    }
+
+    /// An enzyme name is only pushed up by a primer that is actually beneath it.
+    /// A name over bare sequence stands directly above the sequence's top pad, even
+    /// when primers elsewhere on the line make the primer band tall.
+    #[test]
+    fn enzyme_names_drop_into_the_primer_band_where_no_primer_is_beneath() {
+        // One line of 20 bases. Primers cover 0..8 (a band of two stacked rows); the
+        // site at 16 has nothing under it, the site at 4 sits right over them.
+        let fx = BlockFixture::new(&[b'A'; 20])
+            .primers(vec![
+                primer(0..8, Strand::Forward),
+                primer(2..7, Strand::Forward),
+            ])
+            .cut_sites(vec![cut("EcoRI", 16), cut("BamHI", 4)]);
+        let l = fx.layout();
+        let row = fx.style.primer_row_h;
+        assert_eq!(l.primer_fwd_band_h, 2.0 * row, "two stacked primers");
+        let over_nothing = l.cut_groups.iter().find(|g| g.cut_pos == 16).unwrap();
+        let over_primers = l.cut_groups.iter().find(|g| g.cut_pos == 4).unwrap();
+        assert_eq!(
+            over_nothing.bottom_px, 0.0,
+            "nothing beneath: straight down"
+        );
+        assert!(
+            over_primers.bottom_px >= 2.0 * row - 1e-3,
+            "a name over the primers clears them (bottom {})",
+            over_primers.bottom_px
+        );
+    }
+
+    /// Names that would collide still stack — now upward from wherever the floor
+    /// beneath them is — and the track height only counts the part that rises
+    /// above the primer band.
+    #[test]
+    fn colliding_names_stack_upward_and_the_cut_track_counts_only_what_rises_above_the_band() {
+        let fx = BlockFixture::new(&[b'A'; 20]).cut_sites(vec![cut("EcoRI", 10), cut("BamHI", 11)]);
+        let l = fx.layout();
+        let row = fx.style.cut_label_row_h;
+        let mut bottoms: Vec<f32> = l.cut_groups.iter().map(|g| g.bottom_px).collect();
+        bottoms.sort_by(f32::total_cmp);
+        assert_eq!(bottoms, vec![0.0, row], "the second name sits on the first");
+        assert!(
+            (l.cut_band_h - 2.0 * row).abs() < 1e-3,
+            "no primers: all of it rises"
+        );
+
+        // With a primer band taller than the names, the names fit beside it and the
+        // cut track needs no height of its own.
+        let fx = BlockFixture::new(&[b'A'; 20])
+            .primers(vec![
+                primer(0..12, Strand::Forward),
+                primer(1..11, Strand::Forward),
+                primer(2..10, Strand::Forward),
+            ])
+            .cut_sites(vec![cut("EcoRI", 18)]);
+        let l = fx.layout();
+        assert_eq!(l.cut_band_h, 0.0, "the name tucks in beside the tall band");
+    }
+
     /// Isoschizomers sharing a `cut_pos` collapse into a **single** `CutGroup`
     /// whose names stack under one leader tick, and a row's height is its
     /// *tallest* group rather than the number of groups.
@@ -1900,15 +2517,17 @@ mod tests {
             "Σ track heights + gap ({sum}) must equal build_block_layouts height ({})",
             fx.layout().height
         );
-        // Cuts + forward primers already exceed min_above_sequence → no pad.
+        // Cuts + forward primers already exceed min_above_sequence, so the pad is
+        // only the guaranteed leader line under the lowest enzyme name.
         assert!(
-            fx.layout().seq_top_pad.abs() < 1e-3,
-            "populated upper bands must not add seq_top_pad"
+            (fx.layout().seq_top_pad - fx.style.cut_min_leader).abs() < 1e-3,
+            "populated upper bands add only the minimum leader as seq_top_pad"
         );
     }
 
     /// Empty cut/forward-primer bands get a floor pad so the previous wrap's
-    /// ruler cannot sit against the letters; tall upper bands add nothing.
+    /// ruler cannot sit against the letters; tall upper bands add only the
+    /// minimum cut-site leader line.
     #[test]
     fn seq_top_pad_fills_min_above_sequence_only_when_short() {
         let bare = BlockFixture::new(&[b'A'; 40]);
@@ -1934,10 +2553,11 @@ mod tests {
             cut("BamHI", 5),
             cut("HindIII", 5),
         ]);
-        // Three co-located names → cut_band_lines >= 3 × cut_label_row_h ≫ 20.
+        // Three co-located names → cut_band_lines >= 3 × cut_label_row_h ≫ 20, so
+        // the floor is already met and only the leader line's minimum remains.
         assert!(
-            busy.layout().seq_top_pad.abs() < 1e-3,
-            "tall cut band → pad is zero"
+            (busy.layout().seq_top_pad - busy.style.cut_min_leader).abs() < 1e-3,
+            "tall cut band → pad is the minimum leader"
         );
     }
 
@@ -2073,5 +2693,73 @@ mod tests {
         // rather than a bare "…" that names no feature.
         assert_eq!(fit_label(CW, CW, LabelOverflow::Ellipsis, label), None);
         assert_eq!(fit_label(0.0, CW, LabelOverflow::Ellipsis, label), None);
+    }
+
+    /// The pointer shows a text caret over the letters: the Sequence track marks
+    /// its letter band (both strands, plus the insert-at-end column) with
+    /// `Hit::Sequence`, and nothing else claims that rect.
+    #[test]
+    fn the_sequence_track_marks_its_letter_band_for_the_text_cursor() {
+        let fx = BlockFixture::new(b"ACGTACGTACGTACGTACGT");
+        let ctx = fx.ctx();
+        let mut geom = fx.geom(0.0, 10.0);
+        geom.strand_top_y = 40.0;
+        let mut hits = Vec::new();
+        SequenceTrack.hit_rects(&ctx, &geom, &mut hits);
+
+        let band: Vec<&Rect> = hits
+            .iter()
+            .filter(|(_, h)| h.as_sequence().is_some())
+            .map(|(r, _)| r)
+            .collect();
+        assert_eq!(band.len(), 1);
+        let r = band[0];
+        let (cw, sh) = (fx.style.char_width, fx.style.strand_h);
+        assert_eq!(r.min, Pos2::new(10.0, 40.0));
+        assert!(
+            (r.width() - 21.0 * cw).abs() < 1e-3,
+            "20 letters + insert-at-end"
+        );
+        assert!((r.height() - 2.0 * sh).abs() < 1e-3, "both strands");
+        // Above the letters (cut-label band) and below them (translation) is not text.
+        assert!(!r.contains(Pos2::new(15.0, 39.0)));
+        assert!(!r.contains(Pos2::new(15.0, 40.0 + 2.0 * sh + 1.0)));
+    }
+
+    /// ORFs are washed by direction: forward lanes use `orf_forward`, reverse lanes
+    /// `orf_reverse`.
+    #[test]
+    fn the_orf_wash_follows_the_lane_direction() {
+        let mut style = test_style();
+        style.orf_forward = Color32::from_rgb(255, 160, 0);
+        style.orf_reverse = Color32::from_rgb(0, 200, 80);
+        assert_eq!(style.orf_wash(Strand::Forward), style.orf_forward);
+        assert_eq!(style.orf_wash(Strand::Reverse), style.orf_reverse);
+        assert_ne!(
+            style.orf_wash(Strand::Forward),
+            style.orf_wash(Strand::Reverse)
+        );
+    }
+}
+
+#[cfg(test)]
+mod residue_hover_tests {
+    use super::*;
+
+    #[test]
+    fn the_residue_under_the_pointer_is_the_one_whose_cell_it_is_in() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0));
+        let offsets = [0.0, 50.0, 100.0];
+        let at = |x: f32, y: f32, len: usize| screen_to_residue(Pos2::new(x, y), rect, 10.0, 10, len, &offsets, 5.0);
+        // The first cell spans x 5..15: both its halves are residue 0 (the caret helper would round).
+        assert_eq!(at(6.0, 10.0, 25), Some(0));
+        assert_eq!(at(14.0, 10.0, 25), Some(0));
+        assert_eq!(at(16.0, 10.0, 25), Some(1));
+        // The next block starts at residue `line_width`.
+        assert_eq!(at(6.0, 60.0, 25), Some(10));
+        // Left of the letters, past the end of the line, and past the end of the sequence: none.
+        assert_eq!(at(2.0, 10.0, 25), None);
+        assert_eq!(at(120.0, 10.0, 25), None);
+        assert_eq!(at(60.0, 60.0, 15), None);
     }
 }

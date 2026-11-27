@@ -1,0 +1,125 @@
+name,kind,formula,note,genscript
+NH2,nterm,0,free amine,
+Ac,nterm,C2H2O,acetyl,
+For,nterm,CO,formyl,
+Pyr,nterm,-NH3,pyroglutamate (an N-terminal Gln less ammonia),
+Succ,nterm,C4H4O3,succinyl,
+Glutaryl,nterm,C5H6O3,glutaryl,
+Butyryl,nterm,C4H6O,butyric acid (C4),
+Hexanoyl,nterm,C6H10O,hexanoic acid (C6),
+Octanoyl,nterm,C8H14O,octanoic acid (C8),
+Nonanoyl,nterm,C9H16O,nonanoic acid (C9),
+Decanoyl,nterm,C10H18O,decanoic acid (C10),
+Lauroyl,nterm,C12H22O,lauric acid (C12),
+Myr,nterm,C14H26O,myristoyl (C14),
+Pal,nterm,C16H30O,palmitoyl (C16),
+Stearoyl,nterm,C18H34O,stearic acid (C18),
+Arachidoyl,nterm,C20H38O,arachidic acid (C20),
+Biotin,nterm,C10H14N2O2S,biotinyl,
+BiotinAhx,nterm,C16H25N3O3S,biotin with an Ahx spacer,
+Fmoc,nterm,C15H10O2,Fmoc,
+Cbz,nterm,C8H6O2,benzyloxycarbonyl,
+Alloc,nterm,C4H4O2,allyloxycarbonyl,
+Benzoyl,nterm,C7H4O,benzoyl,
+Acryl,nterm,C3H2O,acryloyl,
+BrAc,nterm,C2HBrO,bromoacetyl,
+ClAc,nterm,C2HClO,chloroacetyl,
+Aminooxy,nterm,C2H3NO2,aminooxyacetyl,
+FAM5,nterm,C21H10O6,5-carboxyfluorescein,
+FAM6,nterm,C21H10O6,6-carboxyfluorescein,
+FAM5Ahx,nterm,C27H21NO7,5-FAM with an Ahx spacer,
+FAM6Ahx,nterm,C27H21NO7,6-FAM with an Ahx spacer,
+FITCAhx,nterm,C27H22N2O6S,FITC with an Ahx spacer,
+Abz2,nterm,C7H5NO,2-aminobenzoyl,
+Abz4,nterm,C7H5NO,4-aminobenzoyl,
+DABCYL,nterm,C15H13N3O,DABCYL,
+Dansyl,nterm,C12H11NO2S,dansyl,
+DansylAhx,nterm,C18H22N2O3S,dansyl with an Ahx spacer,
+RhodamineB,nterm,C28H28N2O2,rhodamine B,
+MCAc,nterm,C12H8O4,7-methoxycoumarin-4-acetyl,
+Mal3,nterm,C7H5NO3,3-maleimidopropionyl,
+Mal6,nterm,C10H11NO3,6-maleimidohexanoyl,
+DOTA,nterm,C16H26N4O7,DOTA,
+NOTA,nterm,C12H19N3O5,NOTA,
+DBCO,nterm,C19H13NO2,DBCO,
+LLactic,nterm,C3H4O2,L-lactic acid,
+DLactic,nterm,C3H4O2,D-lactic acid,
+Lipoic,nterm,C8H12OS2,(R)-lipoic acid,
+Mercaptoacetyl,nterm,C2H2OS,2-mercaptoacetic acid,
+Azidoacetyl,nterm,C2HN3O,2-azidoacetic acid,
+Azidobutyryl,nterm,C4H5N3O,4-azidobutyric acid,
+Azidohexanoyl,nterm,C6H9N3O,6-azidohexanoic acid,
+Propiolyl,nterm,C3O,propiolic acid,
+Hexynoyl,nterm,C6H6O,5-hexynoic acid,
+Cinnamoyl,nterm,C9H6O,trans-cinnamic acid,
+Crotonyl,nterm,C4H4O,trans-crotonic acid,
+COOH,cterm,0,free acid,
+NH2,cterm,NH-O,amide,
+OMe,cterm,CH2,methyl ester,
+OEt,cterm,C2H4,ethyl ester,
+NHMe,cterm,CH3N-O,N-methylamide,
+NHEt,cterm,C2H5N-O,N-ethylamide,
+NHisopen,cterm,C5H11N-O,N-isopentylamide,
+Alcohol,cterm,H2-O,C-terminal alcohol,
+Hydrazine,cterm,N2H2-O,hydrazide,
+Cysteamide,cterm,C2H5NS-O,cysteamide,
+Bzl,cterm,C7H6,benzyl ester,
+AMCamide,cterm,C10H7NO,7-amino-4-methylcoumarin amide,
+pNitroanilide,cterm,C6H4N2O,p-nitroanilide,
+EDABiotin,cterm,C12H20N4OS,ethylenediamine-biotin amide,
+Ac,mod,C2H2O,acetyl,
+Me,mod,CH2,methyl,
+Me2,mod,C2H4,dimethyl,
+Me3,mod,C3H6,trimethyl,
+Phos,mod,HPO3,phosphate,
+Ox,mod,O,oxidation (Met sulfoxide),
+Nitro,mod,NO2-H,nitration,
+Formyl,mod,CO,formyl,
+Amid,mod,NH-O,amidation of a side-chain acid,
+BrAc,mod,C2HBrO,bromoacetyl,
+PEG1,linker,C4H9NO3,amino-PEG1 acid unit (NH2-PEG1-CH2COOH),PEG1
+PEG2,linker,C7H15NO4,amino-PEG2 acid unit,
+PEG3,linker,C9H19NO5,amino-PEG3 acid unit,PEG3
+PEG4,linker,C11H23NO6,amino-PEG4 acid unit,PEG4
+PEG5,linker,C13H27NO7,amino-PEG5 acid unit,PEG5
+PEG6,linker,C15H31NO8,amino-PEG6 acid unit,PEG6
+PEG8,linker,C19H39NO10,amino-PEG8 acid unit,PEG8
+PEG11,linker,C24H49NO13,amino-PEG11 acid unit,PEG11
+PEG12,linker,C27H55NO14,amino-PEG12 acid unit,PEG12
+AEEA,linker,C6H13NO4,"8-amino-3,6-dioxaoctanoic acid (OEG; GenScript's PEG2)",PEG2
+gGlu,linker,C5H9NO4,gamma-glutamic acid,gamma-glu
+bAla,linker,C3H7NO2,beta-alanine,Beta-Ala
+Ahx,linker,C6H13NO2,6-aminohexanoic acid,Ahx
+Lauroyl,lipid,C12H24O2,C12 acyl,Lau
+Myristoyl,lipid,C14H28O2,C14 acyl,Myr
+Palmitoyl,lipid,C16H32O2,C16 acyl,Pal
+Stearoyl,lipid,C18H36O2,C18 acyl,Ste
+Butyryl,lipid,C4H8O2,C4 acyl,Butyric Acid
+Hexanoyl,lipid,C6H12O2,C6 acyl,Hex
+Octanoyl,lipid,C8H16O2,C8 acyl,Oct
+Decanoyl,lipid,C10H20O2,C10 acyl,Dec
+C16diacid,lipid,C16H30O4,hexadecanedioyl (C16 diacid),
+C18diacid,lipid,C18H34O4,octadecanedioyl (C18 diacid),C18DIACID
+C20diacid,lipid,C20H38O4,eicosanedioyl (C20 diacid),C20DIACID
+Biotin,label,C10H16N2O3S,biotinyl,Biotin
+DOTA,label,C16H28N4O8,DOTA mono-amide,DOTA
+NOTA,label,C12H21N3O6,NOTA mono-amide,NOTA
+FAM5,label,C21H12O7,5-carboxyfluorescein,5-FAM
+FAM6,label,C21H12O7,6-carboxyfluorescein,6-FAM
+FITC,label,C21H13NO6S,fluorescein isothiocyanate (joins without losing water),FITC
+TMR,label,C25H22N2O5,tetramethylrhodamine,TMR
+MCA,label,C12H10O5,7-methoxycoumarin-4-acetic acid,MCA
+Abz2,label,C7H7NO2,2-aminobenzoic acid,2-Abz
+Abz4,label,C7H7NO2,4-aminobenzoic acid,4-Abz
+Dansyl,label,C12H13NO3S,dansyl,Dansyl
+DABCYL,label,C15H15N3O2,DABCYL,DABCYL
+Mal3,label,C7H7NO4,3-maleimidopropionic acid,3-Maleimide
+Mal6,label,C10H13NO4,6-maleimidohexanoic acid,6-Maleimide
+DBCO,label,C19H15NO3,DBCO acid,DBCO
+Succinic,label,C4H6O4,succinic acid,Succinic acid
+LLactic,label,C3H6O3,L-lactic acid,Lactic acid
+DLactic,label,C3H6O3,D-lactic acid,D-Lactic acid
+Crotonic,label,C4H6O2,trans-crotonic acid,Trans-Crotonic acid
+BrAc,cap,C2H3BrO2,bromoacetyl,Br-AC
+ClAc,cap,C2H3ClO2,chloroacetyl,Cl-Ac
+Ac,cap,C2H4O2,acetyl,

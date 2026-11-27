@@ -21,6 +21,7 @@
 mod anneal;
 mod design;
 mod evaluate;
+mod pair_design;
 mod pcr;
 
 use std::ops::Range;
@@ -37,6 +38,10 @@ pub use design::{DesignError, EnzymeSpec, enzyme_catalog, enzyme_cuts, restricti
 pub use evaluate::{
     PrimerQc, PrimerQcPlusAnneal, anneal_tm, anneal_tm_span, primer_infos, primer_qc,
     primer_qc_with_anneal, primer_sites,
+};
+pub use pair_design::{
+    DesignParams as PrimerDesignParams, DesignedFragment, DesignedPrimer, Edit as PrimerEdit, PrimerSet,
+    design as design_primers, parse_edit as parse_primer_edit,
 };
 pub use pcr::{PcrError, PcrProduct, pcr};
 

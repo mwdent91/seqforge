@@ -51,6 +51,7 @@ pub(super) fn prepare(src: &ResolvedSource, fwd: &str, rev: &str) -> Result<Vec<
 
     let len = prod.bytes.len();
     let product_slice = SeqSlice {
+        molecule: Default::default(),
         bytes: prod.bytes,
         features: prod_ann.iter().cloned().collect(),
         primers: prod_ann.primers().cloned().collect(),

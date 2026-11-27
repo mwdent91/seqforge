@@ -164,7 +164,7 @@ fn gc_cache_bytes(seq: &[u8]) -> Vec<Vec<f64>> {
     arr_gc
 }
 
-/// Reject sequence a nearest-neighbour Tm is not defined over.
+/// Reject sequence a nearest-neighbor Tm is not defined over.
 ///
 /// An IUPAC ambiguity code (`N`, `R`, `Y`, `B`, `D`, …) stands for a *set* of
 /// bases, so a degenerate oligo has a *range* of melting temperatures, not one —

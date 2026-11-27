@@ -28,12 +28,7 @@ fn loads_genbank_circular() {
     let non_source = doc
         .features
         .iter()
-        .filter(|f| {
-            !matches!(
-                seqforge_core::FeatureKind::classify(&f.raw_kind),
-                seqforge_core::FeatureKind::Source
-            )
-        })
+        .filter(|f| f.raw_kind != "source")
         .count();
     assert!(
         non_source >= 2,

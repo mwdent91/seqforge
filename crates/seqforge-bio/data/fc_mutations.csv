@@ -1,0 +1,70 @@
+mutation,category,description
+L234A,Fc silencing,LALA pair -- abolishes FcgammaRI/IIa/IIIa binding (IgG1)
+L235A,Fc silencing,LALA pair -- abolishes FcgammaR binding (IgG1)
+L234F,Fc silencing,IgG4 hinge-proximal silencing (often paired with L235E)
+L235E,Fc silencing,IgG4 Fc silencing -- reduces FcgammaR binding
+G237A,Fc silencing,Part of LALA-G237A triple; reduces FcgammaRIIa binding
+P238S,Fc silencing,Reduces FcgammaRIIb binding selectively
+D265A,Fc silencing,Abolishes FcgammaR and C1q binding (DANG motif position 1)
+D265S,Fc silencing,Alternative silencing substitution at D265
+N297A,Fc silencing,Removes N-linked glycosylation site -- abolishes FcgammaR/C1q binding
+N297G,Fc silencing,Aglycosyl silencing -- removes glycosylation site
+N297Q,Fc silencing,Aglycosyl silencing -- removes glycosylation site
+A330S,Fc silencing,Part of P331S/A330S double; reduces C1q binding
+P331S,Fc silencing,Reduces C1q binding and CDC; part of A330S/P331S
+E233P,Fc silencing,IgG2/IgG4-like hinge -- reduces FcgammaRII binding
+F234A,Fc silencing,IgG4 FALA silencing variant
+P329G,Fc silencing,LALAPG triple -- blocks FcgammaR binding pocket (IgG1)
+P329A,Fc silencing,Alternative LALA-PA triple silencing
+K322A,Fc silencing,Abrogates C1q binding and complement activation
+M252Y,Half-life extension,YTE triple -- enhanced FcRn binding at pH 6.0
+S254T,Half-life extension,YTE triple -- enhanced FcRn binding at pH 6.0
+T256E,Half-life extension,YTE triple -- enhanced FcRn binding at pH 6.0
+M428L,Half-life extension,LS pair -- increased FcRn affinity; extended half-life
+N434S,Half-life extension,LS pair -- increased FcRn affinity; extended half-life
+N434A,Half-life extension,Increased FcRn binding
+N434H,Half-life extension,MST-HN -- pH-dependent FcRn enhancement
+T250Q,Half-life extension,Enhanced FcRn pH 6 binding
+T307A,Half-life extension,Part of triple with E380A/N434A
+E380A,Half-life extension,Part of triple with T307A/N434A
+H433K,Half-life extension,MST-HN variant -- pH-sensitive FcRn binding
+Y436I,Half-life extension,Increases FcRn binding
+P257I,Half-life extension,Increased FcRn binding at acidic pH
+Q311I,Half-life extension,Increased FcRn binding
+S239D,Fc enhancing,GASDALIE / DE pair -- increased FcgammaRIIIa binding; enhanced ADCC
+I332E,Fc enhancing,DE pair -- enhanced FcgammaRIIIa binding and ADCC
+A330L,Fc enhancing,Part of triple with S239D/I332E
+G236A,Fc enhancing,Increased FcgammaRIIa binding
+S298A,Fc enhancing,Part of AAA triple -- improved FcgammaRIIIa binding
+E333A,Fc enhancing,Part of AAA triple -- enhanced ADCC
+K334A,Fc enhancing,Part of AAA triple -- enhanced ADCC
+F243L,Fc enhancing,Enhanced FcgammaRIIIa binding and ADCC
+R292P,Fc enhancing,Part of GASDALIE
+Y300L,Fc enhancing,Part of GASDALIE
+P396L,Fc enhancing,Enhanced FcgammaRIIIa binding
+K290S,Fc enhancing,Increased ADCC activity
+T366W,Knob-in-hole,Knob mutation -- promotes heavy chain heterodimerization
+T366S,Knob-in-hole,Hole mutation (part of triple T366S/L368A/Y407V)
+L368A,Knob-in-hole,Hole mutation (part of triple T366S/L368A/Y407V)
+Y407V,Knob-in-hole,Hole mutation (part of triple T366S/L368A/Y407V)
+Y407A,Knob-in-hole,Alternative hole variant
+T394W,Knob-in-hole,Alternative knob position
+F405A,Knob-in-hole,Hole variant used in some bispecific platforms
+F405L,Knob-in-hole,CrossMab / bispecific heterodimerization (paired with K409R)
+K409R,Knob-in-hole,CrossMab / bispecific heterodimerization (paired with F405L)
+K409A,Knob-in-hole,Alternative hole residue
+Y349C,Knob-in-hole,Hole mutation for new interchain disulfide (pair with S354C)
+S354C,Knob-in-hole,Knob mutation for stabilizing interchain disulfide (pair with Y349C)
+S228P,Stability,IgG4 hinge stabilization -- prevents Fab-arm exchange
+R409K,Stability,IgG4 CH3 stabilization
+F234L,Stability,IgG4 hinge stabilization variant
+L235R,Stability,Reduces aggregation propensity
+R292C,Stability,Improved stability of aglycosylated IgG1 via new disulfide (SEFL2.2; pair with V302C)
+V302C,Stability,Improved stability of aglycosylated IgG1 via new disulfide (SEFL2.2; pair with R292C)
+H310A,pH-switch,Disrupts FcRn binding at neutral pH -- reduces recycling
+H435A,pH-switch,Abolishes FcRn binding (used as negative control)
+H435R,pH-switch,IgG3-like substitution -- reduces FcRn binding
+I253A,pH-switch,Disrupts FcRn interaction
+E272C,Thiomab,Engineered cysteine site for thiol conjugation
+del447,Stability,C-terminal lysine deletion -- commonly engineered to reduce charge heterogeneity and improve batch consistency in expressed IgG
+del446,Stability,C-terminal lysine deletion variant -- see del447

@@ -48,7 +48,7 @@ pub(super) fn apply_stage_edit(
     match edit {
         StagedEdit::Cut { start, end } => sv.stage_cut(start, end),
         StagedEdit::Delete { start, end } => sv.stage_delete(start, end),
-        StagedEdit::Paste { pos } => sv.stage_paste(pos),
+        StagedEdit::Paste { pos, end } => sv.stage_paste(pos, end),
     }
     Ok(None)
 }

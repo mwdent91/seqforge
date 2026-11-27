@@ -237,6 +237,7 @@ fn build_product(frags: &[Fragment], bytes: &[u8], topo: Topology) -> Fragment {
 
     Fragment {
         slice: SeqSlice {
+            molecule: Default::default(),
             bytes: bytes.to_vec(),
             features: ann.iter().cloned().collect(),
             primers: ann.primers().cloned().collect(),
@@ -284,6 +285,7 @@ mod tests {
     fn frag(bytes: &[u8]) -> Fragment {
         Fragment {
             slice: SeqSlice {
+                molecule: Default::default(),
                 bytes: bytes.to_vec(),
                 features: Vec::new(),
                 primers: Vec::new(),

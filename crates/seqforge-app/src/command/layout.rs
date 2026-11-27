@@ -33,20 +33,41 @@ pub(super) fn apply_cycle_tab(
     state: &mut AppState,
     delta: isize,
 ) -> Result<Option<ViewerResponse>, DispatchError> {
-    let order = view_tab_order(state);
+    let order = cycle_tab_order(state);
     if order.len() < 2 {
         return Ok(None);
     }
-    let current_vid = state.workspace.active_view.unwrap_or(order[0]);
-    let cur_idx = order.iter().position(|v| *v == current_vid).unwrap_or(0);
+    // Where we are: the dock's focused tab, else the active view.
+    let current = state
+        .dock_state
+        .find_active_focused()
+        .map(|(_, t)| t.clone())
+        .filter(|t| order.contains(t))
+        .or_else(|| state.workspace.active_view.map(Tab::View))
+        .unwrap_or_else(|| order[0].clone());
+    let cur_idx = order.iter().position(|t| *t == current).unwrap_or(0);
     let n = order.len();
     let new_idx = ((cur_idx as isize + delta).rem_euclid(n as isize)) as usize;
-    let new_vid = order[new_idx];
-    state.workspace.focus_view(new_vid);
-    dock_activate_view(state, new_vid);
-    state.focus.set_scope(FocusScope::View(new_vid));
-    state.events.emit(AppEvent::TabSwitched { view: new_vid });
+    match order[new_idx].clone() {
+        Tab::View(new_vid) => {
+            state.workspace.focus_view(new_vid);
+            dock_activate_view(state, new_vid);
+            state.focus.set_scope(FocusScope::View(new_vid));
+            state.events.emit(AppEvent::TabSwitched { view: new_vid });
+        }
+        Tab::Alignment(id) => show_alignment_tab(state, id),
+        Tab::Peptide(id) => show_peptide_tab(state, id),
+        _ => {}
+    }
     Ok(None)
+}
+
+/// The tabs Next/Previous Tab cycle through, in dock order: sequences, alignments and peptides.
+pub(super) fn cycle_tab_order(state: &AppState) -> Vec<Tab> {
+    all_tabs(state)
+        .into_iter()
+        .filter(|t| matches!(t, Tab::View(_) | Tab::Alignment(_) | Tab::Peptide(_)))
+        .collect()
 }
 
 pub(super) fn apply_focus_pane(
@@ -55,6 +76,9 @@ pub(super) fn apply_focus_pane(
 ) -> Result<Option<ViewerResponse>, DispatchError> {
     if let FocusScope::View(vid) = scope {
         state.workspace.focus_view(vid);
+    }
+    if let FocusScope::Alignment(id) = scope {
+        state.workspace.active_alignment = Some(id);
     }
     if state.focus.scope != scope {
         state.focus.set_scope(scope);
@@ -218,6 +242,71 @@ pub(super) fn apply_toggle_minimap(
     Ok(None)
 }
 
+/// Show/hide the terminal. Hiding it while it has focus hands focus back to the
+/// active view (or the Inspector when nothing is open).
+pub(super) fn apply_toggle_terminal(
+    state: &mut AppState,
+) -> Result<Option<ViewerResponse>, DispatchError> {
+    state.show_terminal = !state.show_terminal;
+    let scope = if state.show_terminal {
+        FocusScope::Terminal
+    } else if state.focus.scope == FocusScope::Terminal {
+        state
+            .workspace
+            .active_view
+            .map_or(FocusScope::Inspector, FocusScope::View)
+    } else {
+        return Ok(None);
+    };
+    state.focus.set_scope(scope);
+    state.events.emit(AppEvent::FocusChanged(scope));
+    Ok(None)
+}
+
+/// `panels`: set any of the four panels' visibility (the Window menu's entries) and
+/// report all four. Focus follows the same rules as the toggles.
+pub(super) fn apply_panels(
+    state: &mut AppState,
+    files: Option<bool>,
+    inspector: Option<bool>,
+    minimap: Option<bool>,
+    terminal: Option<bool>,
+) -> Result<Option<ViewerResponse>, DispatchError> {
+    if files.is_some_and(|v| v != state.show_files) {
+        apply_toggle_files(state)?;
+    }
+    if inspector.is_some_and(|v| v != state.show_inspector) {
+        apply_toggle_inspector(state)?;
+    }
+    if minimap.is_some_and(|v| v != state.show_minimap) {
+        apply_toggle_minimap(state)?;
+    }
+    if terminal.is_some_and(|v| v != state.show_terminal) {
+        apply_toggle_terminal(state)?;
+    }
+    Ok(Some(ViewerResponse::Panels {
+        files: state.show_files,
+        inspector: state.show_inspector,
+        minimap: state.show_minimap,
+        terminal: state.show_terminal,
+    }))
+}
+
+/// Minimize the right pane: hide whichever of Inspector and Minimap are showing, remembering which,
+/// or, when neither is showing, bring those back (both if nothing was remembered). The same as
+/// `panels --inspector false --minimap false` and back. The left pane (Files) is `apply_toggle_files`.
+pub(super) fn apply_toggle_right_pane(
+    state: &mut AppState,
+) -> Result<Option<ViewerResponse>, DispatchError> {
+    if state.show_inspector || state.show_minimap {
+        state.hidden_right = Some((state.show_inspector, state.show_minimap));
+        apply_panels(state, None, Some(false), Some(false), None)
+    } else {
+        let (i, m) = state.hidden_right.take().unwrap_or((true, true));
+        apply_panels(state, None, Some(i), Some(m), None)
+    }
+}
+
 /// Toggle the Files region's visibility (native `SidePanel::left` — decision 19).
 /// Flipping on focuses it; flipping off returns focus to the active view (or
 /// terminal) if it was on the browser.
@@ -247,7 +336,7 @@ pub(super) fn apply_toggle_files(
 /// `egui_dock::Tree::remove_tab` restructures the tree when a leaf
 /// empties — pre-collecting indices and removing in batch would
 /// panic on the second remove (`is_leaf` assert).
-pub(super) fn ensure_welcome_invariant(state: &mut AppState) {
+pub(crate) fn ensure_welcome_invariant(state: &mut AppState) {
     let mut view_count = 0usize;
     let mut welcome_count = 0usize;
     for surface in state.dock_state.iter_surfaces() {
@@ -257,7 +346,7 @@ pub(super) fn ensure_welcome_invariant(state: &mut AppState) {
                     match tab {
                         // A Recipe tab is content too, so it suppresses Welcome
                         // just like a View (else a lone recipe re-adds Welcome).
-                        Tab::View(_) | Tab::Recipe(_) => view_count += 1,
+                        Tab::View(_) | Tab::Recipe(_) | Tab::Alignment(_) | Tab::Blast(_) | Tab::Peptide(_) => view_count += 1,
                         Tab::Welcome => welcome_count += 1,
                     }
                 }
@@ -275,6 +364,121 @@ pub(super) fn ensure_welcome_invariant(state: &mut AppState) {
         }
     } else if welcome_count == 0 {
         state.dock_state.push_to_focused_leaf(Tab::Welcome);
+    }
+}
+
+/// The command that closes the tab in front when it is not a sequence or a peptide (those are
+/// closed by `file::apply_close_doc`): an alignment, an assembly workbench or a BLAST search.
+/// Ctrl+W uses it so it closes every kind of tab.
+pub(super) fn front_tab_close(state: &AppState) -> Option<super::AppCommand> {
+    use super::{AppCommand, UnsavedDoc};
+    let (surface, node) = state.dock_state.focused_leaf()?;
+    let egui_dock::Node::Leaf { tabs, active, .. } = &state.dock_state[surface][node] else { return None };
+    match tabs.get(active.0)?.clone() {
+        Tab::Alignment(id) => Some(AppCommand::CloseGuarded(UnsavedDoc::Alignment(id))),
+        Tab::Recipe(id) => Some(AppCommand::CloseRecipe { id }),
+        Tab::Blast(id) => Some(AppCommand::CloseBlast { id }),
+        Tab::View(_) | Tab::Peptide(_) | Tab::Welcome => None,
+    }
+}
+
+/// The commands that close every closeable tab but `keep`, split into those that close at once
+/// and those on a document with unsaved changes (each of which raises a prompt).
+pub(super) fn tabs_to_close(state: &AppState, keep: Option<&Tab>) -> (Vec<super::AppCommand>, Vec<super::AppCommand>) {
+    use super::{AppCommand, UnsavedDoc};
+    let (mut clean, mut dirty) = (Vec::new(), Vec::new());
+    for tab in all_tabs(state) {
+        if keep == Some(&tab) {
+            continue;
+        }
+        let (cmd, unsaved) = match tab {
+            Tab::Welcome => continue,
+            Tab::View(view) => (AppCommand::CloseTab { view }, super::file::view_dirty_and_last_ref(state, view)),
+            Tab::Recipe(id) => (AppCommand::CloseRecipe { id }, false),
+            Tab::Alignment(id) => {
+                let d = UnsavedDoc::Alignment(id);
+                (AppCommand::CloseGuarded(d), d.is_dirty(state))
+            }
+            Tab::Peptide(id) => {
+                let d = UnsavedDoc::Peptide(id);
+                (AppCommand::CloseGuarded(d), d.is_dirty(state))
+            }
+            Tab::Blast(id) => (AppCommand::CloseBlast { id }, false),
+        };
+        if unsaved { dirty.push(cmd) } else { clean.push(cmd) }
+    }
+    (clean, dirty)
+}
+
+/// Every tab the center dock holds.
+fn all_tabs(state: &AppState) -> Vec<Tab> {
+    state
+        .dock_state
+        .iter_surfaces()
+        .flat_map(|s| s.iter_nodes())
+        .filter_map(|n| n.tabs())
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+/// Make the dock say what is open: every open view, alignment and recipe has exactly
+/// one tab, a tab whose document is gone is dropped, and a dock with nothing in it
+/// shows Welcome. Run every frame, so a tab lost by any route (a drag, a close that
+/// raced another command) cannot strand a document — the file is open, and its tab
+/// is on screen.
+pub(crate) fn reconcile_dock(state: &mut AppState) {
+    for tab in all_tabs(state) {
+        let gone = match &tab {
+            Tab::View(v) => !state.workspace.views.contains_key(v),
+            Tab::Alignment(a) => !state.workspace.alignments.contains_key(a),
+            Tab::Recipe(r) => state.workspace.recipe(*r).is_none(),
+            Tab::Blast(b) => !state.blast_jobs.contains(*b),
+            Tab::Peptide(p) => !state.peptides.contains(*p),
+            Tab::Welcome => false,
+        };
+        if gone {
+            if let Some(loc) = state.dock_state.find_tab(&tab) {
+                let _ = state.dock_state.remove_tab(loc);
+            }
+        }
+    }
+    let mut views: Vec<ViewId> = state.workspace.views.keys().copied().collect();
+    views.sort();
+    for v in views {
+        if state.dock_state.find_tab(&Tab::View(v)).is_none() {
+            place_view_tab(state, v);
+        }
+    }
+    let mut aligns: Vec<seqforge_core::AlignId> =
+        state.workspace.alignments.keys().copied().collect();
+    aligns.sort();
+    for a in aligns {
+        place_alignment_tab(state, a);
+    }
+    let mut recipes: Vec<seqforge_core::RecipeId> =
+        state.workspace.recipes.keys().copied().collect();
+    recipes.sort();
+    for r in recipes {
+        if state.dock_state.find_tab(&Tab::Recipe(r)).is_none() {
+            place_recipe_tab(state, r);
+        }
+    }
+    for p in state.peptides.ids() {
+        if state.dock_state.find_tab(&Tab::Peptide(p)).is_none() {
+            place_peptide_tab(state, p);
+        }
+    }
+    ensure_welcome_invariant(state);
+    // A dock that could not take a tab at all (no leaf left to hold it): start over.
+    if all_tabs(state).is_empty() {
+        crate::app::rebuild_default_dock(&mut state.dock_state, &state.config);
+        let mut views: Vec<ViewId> = state.workspace.views.keys().copied().collect();
+        views.sort();
+        for v in views {
+            place_view_tab(state, v);
+        }
+        ensure_welcome_invariant(state);
     }
 }
 
@@ -319,6 +523,85 @@ pub(super) fn place_recipe_tab(state: &mut AppState, id: seqforge_core::RecipeId
     state.dock_state.push_to_focused_leaf(Tab::Recipe(id));
 }
 
+/// Place a new `Tab::Alignment(id)` into the center dock, beside the active view.
+pub(super) fn place_alignment_tab(state: &mut AppState, id: seqforge_core::AlignId) {
+    if state.dock_state.find_tab(&Tab::Alignment(id)).is_some() {
+        return;
+    }
+    if let Some(active_vid) = state.workspace.active_view {
+        if let Some((si, ni, _)) = state.dock_state.find_tab(&Tab::View(active_vid)) {
+            state.dock_state[si][ni].append_tab(Tab::Alignment(id));
+            return;
+        }
+    }
+    state.dock_state.push_to_focused_leaf(Tab::Alignment(id));
+}
+
+/// Place a new `Tab::Peptide(id)` into the center dock, beside the active view.
+pub(super) fn place_peptide_tab(state: &mut AppState, id: u64) {
+    if state.dock_state.find_tab(&Tab::Peptide(id)).is_some() {
+        return;
+    }
+    if let Some(active_vid) = state.workspace.active_view {
+        if let Some((si, ni, _)) = state.dock_state.find_tab(&Tab::View(active_vid)) {
+            state.dock_state[si][ni].append_tab(Tab::Peptide(id));
+            return;
+        }
+    }
+    state.dock_state.push_to_focused_leaf(Tab::Peptide(id));
+}
+
+/// Show a peptide: its tab placed if need be, brought to the front.
+pub(super) fn show_peptide_tab(state: &mut AppState, id: u64) {
+    place_peptide_tab(state, id);
+    ensure_welcome_invariant(state);
+    if let Some((si, ni, ti)) = state.dock_state.find_tab(&Tab::Peptide(id)) {
+        state.dock_state.set_focused_node_and_surface((si, ni));
+        state.dock_state.set_active_tab((si, ni, ti));
+    }
+    state.pane_peptide = Some(id);
+    state.focus.set_scope(FocusScope::View(ViewId(0)));
+}
+
+/// Show an alignment: its tab placed if need be, brought to the front, and focused.
+pub(super) fn show_alignment_tab(state: &mut AppState, id: seqforge_core::AlignId) {
+    place_alignment_tab(state, id);
+    ensure_welcome_invariant(state);
+    if let Some((si, ni, ti)) = state.dock_state.find_tab(&Tab::Alignment(id)) {
+        state.dock_state.set_focused_node_and_surface((si, ni));
+        state.dock_state.set_active_tab((si, ni, ti));
+    }
+    state.workspace.active_alignment = Some(id);
+    state.focus.set_scope(FocusScope::Alignment(id));
+}
+
+/// Drop the tabs of alignments that are no longer open (closed by a verb or the ×).
+pub(super) fn prune_alignment_tabs(state: &mut AppState) {
+    let stale: Vec<seqforge_core::AlignId> = state
+        .dock_state
+        .iter_surfaces()
+        .flat_map(|surface| surface.iter_nodes())
+        .filter_map(|node| node.tabs())
+        .flatten()
+        .filter_map(|tab| match tab {
+            Tab::Alignment(id) if !state.workspace.alignments.contains_key(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    for id in stale {
+        // Re-find each time: removing a tab can restructure the tree.
+        if let Some(loc) = state.dock_state.find_tab(&Tab::Alignment(id)) {
+            let _ = state.dock_state.remove_tab(loc);
+        }
+    }
+    ensure_welcome_invariant(state);
+    if let FocusScope::Alignment(id) = state.focus.scope {
+        if !state.workspace.alignments.contains_key(&id) {
+            state.focus.set_scope(FocusScope::Terminal);
+        }
+    }
+}
+
 /// Activate a recipe tab in the dock.
 pub(super) fn dock_activate_recipe(state: &mut AppState, id: seqforge_core::RecipeId) {
     if let Some((si, ni, ti)) = state.dock_state.find_tab(&Tab::Recipe(id)) {
@@ -331,6 +614,25 @@ pub(super) fn dock_activate_recipe(state: &mut AppState, id: seqforge_core::Reci
 pub(super) fn remove_recipe_tab(state: &mut AppState, id: seqforge_core::RecipeId) {
     if let Some(loc) = state.dock_state.find_tab(&Tab::Recipe(id)) {
         let _ = state.dock_state.remove_tab(loc);
+    }
+}
+
+/// Show a BLAST search's tab: placed beside the active view if need be, and brought to the front.
+pub(super) fn show_blast_tab(state: &mut AppState, id: u64) {
+    if state.dock_state.find_tab(&Tab::Blast(id)).is_none() {
+        let beside = state
+            .workspace
+            .active_view
+            .and_then(|v| state.dock_state.find_tab(&Tab::View(v)));
+        match beside {
+            Some((si, ni, _)) => state.dock_state[si][ni].append_tab(Tab::Blast(id)),
+            None => state.dock_state.push_to_focused_leaf(Tab::Blast(id)),
+        }
+    }
+    ensure_welcome_invariant(state);
+    if let Some((si, ni, ti)) = state.dock_state.find_tab(&Tab::Blast(id)) {
+        state.dock_state.set_focused_node_and_surface((si, ni));
+        state.dock_state.set_active_tab((si, ni, ti));
     }
 }
 

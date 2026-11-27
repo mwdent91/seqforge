@@ -300,7 +300,7 @@ later.
 
 ### Tm is undefined over ambiguous sequence
 
-`tm`/`duplex_tm` reject any base outside `A/C/G/T`. A nearest-neighbour Tm is a
+`tm`/`duplex_tm` reject any base outside `A/C/G/T`. A nearest-neighbor Tm is a
 property of a **specific duplex**, and an IUPAC code stands for a set of bases,
 so a degenerate oligo has a range of melting temperatures rather than one.
 
@@ -392,7 +392,7 @@ below the strand rows. Aligned to the SnapGene/Benchling idiom:
   of 1.5c's oligo-copy: **object-selection is authoritative** for both.
 - **Hover = single-strand footprint wash on the template** *(Phase 16 GUI-walk
   finding).* Distinct from selection: hovering a primer arrow washes its annealed
-  footprint on the template in the neutral `ui.hover_wash` grey (achromatic — set
+  footprint on the template in the neutral `ui.hover_wash` gray (achromatic — set
   apart from the blue `selection` by hue, not just alpha). The wash is
   **single-stranded**, matching the primer's own band: **Forward** → top strand,
   **Reverse** → bottom strand (`binding` is a top-strand range; a reverse
@@ -435,7 +435,7 @@ one-shot → they stay bars.
 
 **The Inspector = one dockable, tabbable pane with sub-tabs: Primers · Cut sites ·
 Features.** Each sub-tab is a noun-collection with the same *click-row → reveal on
-map* behaviour. Build **Primers first** (this track); **Cut sites** is a cheap
+map* behavior. Build **Primers first** (this track); **Cut sites** is a cheap
 follow-on (it reads the existing `view.cut_sites` — no new backend); **Features**
 later.
 
@@ -478,7 +478,7 @@ detail** (keeps it clean — do not inline everything):
 | Len | oligo bp |
 | Tm | °C, right-aligned (the 0.5 `selection_qc` computation) |
 | %GC | right-aligned |
-| State | Confirmed / **Drifted** (amber dot) / Detached (grey) — from decomposition |
+| State | Confirmed / **Drifted** (amber dot) / Detached (gray) — from decomposition |
 
 - **Detail (expand / on-select), not columns:** full oligo 5'→3' with the tail
   marked, mismatch count/positions, and (with 1.2) hairpin / self-dimer ΔG + a
@@ -497,7 +497,7 @@ detail** (keeps it clean — do not inline everything):
     (Benchling "Primer bases" — toggles the 1.1 base render).
     `Check specificity` / `Add primer` come later (1.1 find / 2.1).
 - **Clean-look rules:** ≤ ~6 columns; compact cues over text (strand arrow, amber
-  Drifted dot, grey/italic Detached, warning icon) instead of extra columns;
+  Drifted dot, gray/italic Detached, warning icon) instead of extra columns;
   right-align numerics.
 
 ### Editing model — inline-in-pane (decision 15), one commit path
@@ -918,7 +918,7 @@ first. Find/GoTo stay bars (transient one-shot verbs — decision 15).
       `AddPrimerSite` verb → `apply_add_primer_site` (`seqforge add-primer-site
       --id 3 --enzyme BsaI --overhang AATG`), undoable.
 - [~] 2.2b (Deferred → **generative package**) Random oligos, barcode **sets**
-      (distance + colour balance), Golden Gate overhang **sets** (fidelity). The
+      (distance + color balance), Golden Gate overhang **sets** (fidelity). The
       dividing line is deterministic composition (2.2a, shipped) vs stochastic /
       rule-driven production. Random oligo moved here (not a near-term one-off): it
       shares the package's RNG + constraints + generate-and-filter infra. **No RNG

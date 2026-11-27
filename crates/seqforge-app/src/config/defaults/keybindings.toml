@@ -1,27 +1,43 @@
-# SeqForge — keybinding overrides.
+# SeqForge keyboard shortcuts: only your changes.
 #
-# Format: "chord" = "action_name"
+# The easy way is Settings > Keyboard (or the keybindings, keybinding-set and keybinding-reset
+# verbs). To edit by hand, a line is:   command_id = "chord"
 #
-# Chord tokens (case-insensitive, separated by `+`):
-#   cmd / command / meta / super
-#   ctrl / control
-#   alt / option / opt
+# A chord is modifiers joined with `+`, then one key (case-insensitive):
+#   cmd    Ctrl on Windows and Linux, Command on a Mac
+#   ctrl   the Control key itself (mostly useful on a Mac)
+#   alt    Alt / Option
 #   shift
-#   <key>     letters, digits, named keys (enter, esc, tab, space, left,
-#             right, up, down, [, ], \, /, -, =, ',', ., ;, ', `)
+#   <key>  a letter or digit, f1..f20, escape, enter, tab, space, backspace, delete, insert,
+#          home, end, pageup, pagedown, left, right, up, down, [ ] \ / - = , . ; ' `
+# "none" takes a shortcut away (the menus then show none).
 #
-# Actions:
-#   open_file         Show the file open dialog
-#   close_doc         Close the active document
-#   find              Open the find bar
-#   goto              Open the go-to-position bar
-#   next_tab          Cycle to the next tab in the active pane
-#   prev_tab          Cycle to the previous tab in the active pane
-#   dismiss_overlay   Close the topmost overlay (find/goto/dialog)
-#   reload_config     Re-read settings.toml, keybindings.toml, and theme
+# Command ids and what they come bound to:
+#   new_document      New...                     cmd+n
+#   open_file         Open...                    cmd+o
+#   open_benchling    Open from Benchling...     (none)
+#   close_doc         Close                      cmd+w
+#   close_all         Close All                  cmd+shift+w
+#   save              Save                       cmd+s
+#   save_as           Save As...                 cmd+shift+s
+#   quit              Quit                       cmd+q
+#   find              Find...                    cmd+f
+#   goto              Go to Position...          cmd+g
+#   deselect          Deselect                   cmd+d
+#   invert_selection  Invert Selection           cmd+shift+i
+#   enzymes           Enzymes...                 cmd+e
+#   add_primer        Add Primer...              cmd+r
+#   new_feature       New Feature from Selection cmd+t
+#   toggle_orfs       Show / Hide ORFs           cmd+shift+o
+#   next_tab          Next Tab                   cmd+shift+]
+#   prev_tab          Previous Tab               cmd+shift+[
+#   focus_pane_1..9   Focus Pane N               cmd+1 .. cmd+9
+#   dismiss_overlay   Close Dialog or Bar        escape
+#   open_settings, toggle_inspector, toggle_files, toggle_minimap, toggle_terminal,
+#   reload_config                                (none)
 #
-# Anything not listed here keeps its built-in chord.
+# Copy, Cut, Paste, Undo, Redo, Select All and the two special copies are fixed.
+# The older `"chord" = "action"` lines still read.
 
-# "ctrl+s"        = "save"
-# "cmd+shift+p"   = "find"
-# "cmd+r"         = "reload_config"
+# find = "ctrl+alt+f"
+# goto = "none"

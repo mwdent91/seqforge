@@ -26,6 +26,8 @@ use crate::{
 /// `Document` (no name/topology/source_path).
 #[derive(Debug, Clone, Default)]
 pub struct SeqSlice {
+    /// What the letters are: a DNA slice cannot be pasted into a protein or the reverse.
+    pub molecule: crate::Molecule,
     pub bytes: Vec<u8>,
     /// Features in local coords; ids are placeholders (re-minted on `place`).
     pub features: Vec<Feature>,
@@ -54,11 +56,13 @@ impl SeqSlice {
     pub fn into_document(self, name: String, topology: Topology) -> crate::Document {
         crate::Document {
             name,
+            molecule: crate::Molecule::Dna,
             sequence: self.bytes,
             topology,
             features: self.features,
             primers: self.primers,
             source_path: None,
+            look: None,
         }
     }
 }
@@ -138,6 +142,7 @@ pub fn extract(
     }
 
     SeqSlice {
+        molecule: Default::default(),
         bytes,
         features,
         primers,
@@ -843,6 +848,7 @@ mod tests {
     #[test]
     fn place_identity_shifts_and_mints_fresh_ids() {
         let slice = SeqSlice {
+            molecule: Default::default(),
             bytes: vec![b'A'; 5],
             features: vec![feat(1, 3, Strand::Forward)],
             primers: vec![],
@@ -864,6 +870,7 @@ mod tests {
     fn place_rev_mirrors_coords_and_flips_strand() {
         // slice len 10; feature [1,4) forward → mirror → [6,9), reverse; + at=0.
         let slice = SeqSlice {
+            molecule: Default::default(),
             bytes: vec![b'A'; 10],
             features: vec![feat(1, 4, Strand::Forward)],
             primers: vec![],
@@ -878,6 +885,7 @@ mod tests {
     #[test]
     fn place_rev_mirrors_primer_binding() {
         let slice = SeqSlice {
+            molecule: Default::default(),
             bytes: vec![b'A'; 10],
             features: vec![],
             primers: vec![primer(Some(1..4), Strand::Forward)],
@@ -895,6 +903,7 @@ mod tests {
         // Same geometry as place_rev_mirrors_coords_and_flips_strand, but via the
         // clipboard helper (copy-as-RC) rather than place.
         let mut slice = SeqSlice {
+            molecule: Default::default(),
             bytes: vec![b'A'; 10],
             features: vec![feat(1, 4, Strand::Forward)],
             primers: vec![primer(Some(1..4), Strand::Forward)],
@@ -993,6 +1002,7 @@ mod tests {
     #[test]
     fn place_merge_false_is_strict() {
         let slice = SeqSlice {
+            molecule: Default::default(),
             bytes: vec![b'A'; 10],
             features: vec![with_prov(feat(0, 10, Strand::Forward), 0..20)],
             primers: vec![],

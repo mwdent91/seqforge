@@ -1,0 +1,23 @@
+pattern_name,mutations,description,category
+LALA,L234A|L235A,Fc-silent IgG1 -- no FcgammaR or C1q binding,Fc silencing
+LALAPG,L234A|L235A|P329G,Triple Fc-silent IgG1,Fc silencing
+LALA+G237A,L234A|L235A|G237A,Triple silencing with reduced FcgammaRIIa binding,Fc silencing
+FALE,L234F|L235E,IgG4 Fc silencing pair,Fc silencing
+YTE,M252Y|S254T|T256E,Triple half-life extension via enhanced FcRn binding at pH 6.0,Half-life extension
+LS,M428L|N434S,Half-life extension pair -- increased FcRn affinity,Half-life extension
+T307A/E380A/N434A,T307A|E380A|N434A,Triple half-life extension,Half-life extension
+DE pair,S239D|I332E,Enhanced ADCC -- increased FcgammaRIIIa binding,Fc enhancing
+S239D/A330L/I332E,S239D|A330L|I332E,Triple enhanced ADCC,Fc enhancing
+AAA,S298A|E333A|K334A,Enhanced FcgammaRIIIa binding and ADCC,Fc enhancing
+Knob,T366W,Heterodimer heavy chain A (knob),Knob-in-hole
+Knob+SS,T366W|S354C,Knob with stabilizing interchain disulfide,Knob-in-hole
+Hole,T366S|L368A|Y407V,Hole triple -- heterodimer heavy chain B,Knob-in-hole
+Hole+SS,T366S|L368A|Y407V|Y349C,Hole triple with stabilizing interchain disulfide,Knob-in-hole
+F405L/K409R,F405L|K409R,DuoBody heterodimerization pair (Fab-arm exchange),Knob-in-hole
+S228P,S228P,IgG4 hinge stabilization -- prevents Fab-arm exchange,Stability
+Aglycosyl (N297A),N297A,FcgammaR/C1q binding abolished by removal of N297 glycan,Fc silencing
+Aglycosyl (N297G),N297G,FcgammaR/C1q binding abolished by removal of N297 glycan,Fc silencing
+Aglycosyl (N297Q),N297Q,FcgammaR/C1q binding abolished by removal of N297 glycan,Fc silencing
+DANG,D265A|N297A,Dual aglycosyl + D265A silencing,Fc silencing
+Thiomab,E272C,Engineered cysteine for thiol conjugation,Thiomab
+SEFL2.2,R292C|V302C|N297G,Amgen Stable Effector Functionless 2.2 -- aglycosyl + stabilizing disulfide,Fc silencing

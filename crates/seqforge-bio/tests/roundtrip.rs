@@ -57,7 +57,8 @@ fn temp_out_paths_are_unique_per_call() {
 }
 
 fn shell(doc: Document) -> (Buffer, Annotations) {
-    let buf = Buffer::new(doc.name, doc.source_path, doc.sequence, doc.topology);
+    let buf = Buffer::new(doc.name, doc.source_path, doc.sequence, doc.topology)
+        .with_molecule(doc.molecule);
     (buf, Annotations::from_parts(doc.features, doc.primers))
 }
 
@@ -254,6 +255,41 @@ fn roundtrip_preserves_provenance_and_flag_qualifiers() {
     assert_eq!(reloaded.lineage.as_ref().unwrap().op, LineageOp::Extract);
     assert_eq!(reloaded.qualifiers.get("pseudo"), Some(&None));
     assert_eq!(reloaded.strand, Strand::Reverse);
+}
+
+#[test]
+fn roundtrip_preserves_a_feature_custom_colour() {
+    // The color lives in the SnapGene-compatible ApEinfo_* qualifiers, so a
+    // save/reload must hand it back unchanged.
+    let mut feature = Feature {
+        id: Default::default(),
+        location: seqforge_core::Location::simple(5..25),
+        raw_kind: "misc_feature".to_string(),
+        label: "tagged".to_string(),
+        strand: Strand::Forward,
+        qualifiers: BTreeMap::new(),
+        lineage: None,
+    };
+    feature.set_custom_color(Some([0xa6, 0xac, 0xb3]));
+
+    let buf = Buffer::new(
+        "color_test".to_string(),
+        None,
+        b"ATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGC".to_vec(),
+        Topology::Circular,
+    );
+    let ann = Annotations::new(vec![feature]);
+
+    let out = TempOut::new("color", "gb");
+    save(&buf, &ann, out.path()).expect("save gb");
+    let doc2 = load(out.path()).expect("reload gb");
+
+    let reloaded = &doc2.features[0];
+    assert_eq!(reloaded.custom_color(), Some([0xa6, 0xac, 0xb3]));
+    assert_eq!(
+        reloaded.qualifiers.get("ApEinfo_fwdcolor"),
+        Some(&Some("#a6acb3".to_string()))
+    );
 }
 
 // ── Location round-trip (F0: no flattening of join/fuzzy/complement) ────────────
@@ -641,7 +677,7 @@ fn inconsistent_sequence_note_is_rejected() {
     );
 }
 
-/// No sequence note at all — the pre-existing behaviour is unchanged.
+/// No sequence note at all — the pre-existing behavior is unchanged.
 #[test]
 fn primer_without_a_sequence_note_still_falls_back() {
     let template = "TTTTTGGCATTACGCAGGATCCAAGTTTTT";
@@ -654,4 +690,136 @@ fn primer_without_a_sequence_note_still_falls_back() {
 
     let doc = load(out.path()).expect("load");
     assert_eq!(doc.primers[0].sequence, "GGCATTACGCAGGATCCAAG");
+}
+
+// ── Names survive a save: a feature's label is its own, not its note ────────────
+
+/// A feature added inside SeqForge carries its description in `/note` and its name
+/// only in `Feature.label`. On reload the name must still be the name — not the
+/// note text — whether or not the qualifier order would favor the note.
+#[test]
+fn a_features_label_survives_save_and_reload_even_with_a_note() {
+    let mut ann = Annotations::default();
+    let mut notes = BTreeMap::new();
+    notes.insert(
+        "note".to_string(),
+        Some("A long description. Detected at 98.0% nucleotide identity.".to_string()),
+    );
+    ann.add(Feature {
+        id: Default::default(),
+        location: Location::from_span(seqforge_core::Span::new(5, 20)),
+        raw_kind: "promoter".into(),
+        label: "CMV promoter".into(),
+        strand: Strand::Forward,
+        qualifiers: notes,
+        lineage: None,
+    });
+    // A feature that was renamed after loading: its old /label is stale.
+    let mut stale = BTreeMap::new();
+    stale.insert("label".to_string(), Some("old name".to_string()));
+    ann.add(Feature {
+        id: Default::default(),
+        location: Location::from_span(seqforge_core::Span::new(30, 40)),
+        raw_kind: "misc_feature".into(),
+        label: "new name".into(),
+        strand: Strand::Reverse,
+        qualifiers: stale,
+        lineage: None,
+    });
+    // A primer with a descriptive note keeps its own name too.
+    let mut pn = BTreeMap::new();
+    pn.insert("note".to_string(), Some("sequencing primer".to_string()));
+    ann.add_primer(Primer {
+        id: Default::default(),
+        name: "T7".into(),
+        sequence: "TAATACGACTCACTATAGGG".into(),
+        binding: Some(seqforge_core::Span::new(0, 20)),
+        strand: Strand::Forward,
+        qualifiers: pn,
+    });
+    let buf = Buffer::new(
+        "t".into(),
+        None,
+        "ACGT".repeat(25).into_bytes(),
+        Topology::Linear,
+    );
+    let out = TempOut::new("labels", "gb");
+    save(&buf, &ann, out.path()).expect("save");
+    let doc = load(out.path()).expect("reload");
+
+    let labels: Vec<&str> = doc.features.iter().map(|f| f.label.as_str()).collect();
+    assert_eq!(labels, ["CMV promoter", "new name"], "names, not notes");
+    assert_eq!(doc.primers.len(), 1);
+    assert_eq!(doc.primers[0].name, "T7");
+    // The note is still there, just not the name.
+    assert!(
+        doc.features[0].qualifiers["note"]
+            .as_deref()
+            .is_some_and(|n| n.contains("Detected at 98.0%"))
+    );
+}
+
+/// A file whose `/note` comes before its `/label` is read by priority, not order.
+#[test]
+fn label_beats_note_whatever_order_a_file_lists_them() {
+    let gb = "LOCUS       ORDER                     40 bp    DNA     linear   SYN 01-JAN-2025
+FEATURES             Location/Qualifiers
+     misc_feature    5..20
+                     /note=\"free text description\"
+                     /label=\"The Name\"
+ORIGIN
+        1 acgtacgtac gtacgtacgt acgtacgtac gtacgtacgt
+//
+";
+    let out = TempOut::new("order", "gb");
+    std::fs::write(out.path(), gb).unwrap();
+    let doc = load(out.path()).expect("load");
+    assert_eq!(doc.features[0].label, "The Name");
+}
+
+/// A protein document is protein through a GenBank round trip (an `aa` LOCUS, a
+/// feature in residues) and through FASTA (`.faa`), and a nucleotide one stays DNA.
+#[test]
+fn protein_documents_round_trip_as_protein() {
+    use seqforge_core::Molecule;
+    let seq = b"MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQAPILSRVGDGTQDNLSGAEKAVQVKVKALPDAQFEVV".to_vec();
+    let feature = Feature {
+        id: Default::default(),
+        location: Location::simple(10..30),
+        raw_kind: "Domain".to_string(),
+        label: "kinase".to_string(),
+        strand: Strand::Forward,
+        qualifiers: BTreeMap::new(),
+        lineage: None,
+    };
+    let buf = Buffer::new("prot".to_string(), None, seq.clone(), Topology::Linear)
+        .with_molecule(Molecule::Protein);
+    let ann = Annotations::from_parts(vec![feature], vec![]);
+
+    let gb = TempOut::new("prot", "gb");
+    save(&buf, &ann, gb.path()).unwrap();
+    let text = std::fs::read_to_string(gb.path()).unwrap();
+    assert!(
+        text.lines().next().unwrap().contains(" aa "),
+        "an aa LOCUS: {}",
+        text.lines().next().unwrap()
+    );
+    let back = load(gb.path()).unwrap();
+    assert_eq!(back.molecule, Molecule::Protein);
+    assert_eq!(back.sequence, seq);
+    assert_eq!(back.features.len(), 1);
+    assert_eq!(back.features[0].location, Location::simple(10..30));
+    assert_eq!(back.features[0].label, "kinase");
+
+    let faa = TempOut::new("prot", "faa");
+    save(&buf, &Annotations::default(), faa.path()).unwrap();
+    assert_eq!(load(faa.path()).unwrap().molecule, Molecule::Protein);
+    // The same letters in a plain .fasta are recognized by what they are.
+    let fasta = TempOut::new("prot", "fasta");
+    save(&buf, &Annotations::default(), fasta.path()).unwrap();
+    assert_eq!(load(fasta.path()).unwrap().molecule, Molecule::Protein);
+
+    // DNA stays DNA.
+    let dna = load(&fixture("small_linear.fasta")).unwrap();
+    assert_eq!(dna.molecule, Molecule::Dna);
 }

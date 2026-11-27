@@ -11,7 +11,7 @@ use super::InspectorState;
 use super::row::remove_button;
 use crate::command::{AppCommand, PendingCommand};
 use crate::config::Theme;
-use crate::overlay::enzyme_rows;
+use crate::overlay::{ENZYME_PRESETS as PRESET_MENU, enzyme_rows};
 
 /// Cached methylation verdict for the site keyed by (enzyme, recognition_start),
 /// read from the `methyl_states` cache parallel to `cut_sites`. `Cuttable` if the
@@ -54,19 +54,48 @@ fn methyl_label_suffix(state: MethylState) -> &'static str {
     }
 }
 
-const PRESET_MENU: &[(&str, &str)] = &[
-    ("Unique cutters", "unique"),
-    ("Unique and dual", "unique and dual"),
-    ("Non-cutters", "non-cutters"),
-    ("Type IIs", "type iis"),
-    ("Golden Gate", "golden gate"),
-    ("MoClo", "moclo"),
-    ("All enzymes", "all"),
-];
-
 fn preset_label_for_query(query: &str) -> Option<&'static str> {
     let q = query.trim().to_ascii_lowercase();
     PRESET_MENU.iter().find(|(_, qs)| *qs == q).map(|(l, _)| *l)
+}
+
+/// Width of the disclosure-triangle gutter every enzyme row reserves.
+const GUTTER_W: f32 = 14.0;
+/// How far a per-site sub-row is indented past the enzyme-name column.
+const SITE_INDENT: f32 = 16.0;
+
+/// A star that marks (and toggles) `entry` as the default enzyme
+/// set new views open with. `entry` is a preset query keyword or a list name.
+fn default_star(
+    ui: &mut egui::Ui,
+    entry: &str,
+    current_default: Option<&str>,
+    pending: &mut Vec<PendingCommand>,
+) {
+    let is_default = current_default.is_some_and(|d| d.eq_ignore_ascii_case(entry));
+    // Plain left-to-right, directly after the label. A right-to-left layout here
+    // would make the combo popup claim all the width available to it (the whole
+    // screen), because a popup has no natural width to right-align against.
+    let star = egui::RichText::new(egui_phosphor::regular::STAR);
+    let star = if is_default {
+        star.color(ui.visuals().warn_fg_color)
+    } else {
+        star.weak()
+    };
+    let hint = if is_default {
+        "Default for new views (click to clear)"
+    } else {
+        "Make this the default for new views"
+    };
+    if ui.small_button(star).on_hover_text(hint).clicked() {
+        pending.push((
+            AppCommand::Viewer(seqforge_core::ViewerRequest::EnzymeDefault {
+                name: (!is_default).then(|| entry.to_string()),
+                clear: is_default,
+            }),
+            None,
+        ));
+    }
 }
 
 fn methyl_rich_text(text: String, state: MethylState, theme: &Theme) -> egui::RichText {
@@ -97,13 +126,58 @@ impl InspectorState {
                 .selected_text(selected_label)
                 .width(120.0);
             combo.show_ui(ui, |ui| {
+                // Read the saved lists + default only while the menu is open
+                // (this closure doesn't run otherwise), so a list saved from the
+                // CLI shows up the next time you look.
+                let stored = seqforge_session::EnzymeLists::load(
+                    &seqforge_session::enzyme_lists::default_path(),
+                )
+                .unwrap_or_default();
+                let default = stored.default.clone();
                 for &(label, query) in PRESET_MENU {
-                    if ui
-                        .selectable_label(selected_label == label, label)
-                        .clicked()
-                    {
-                        self.enzyme_query = query.to_string();
-                        submit_show = true;
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(selected_label == label, label)
+                            .clicked()
+                        {
+                            self.enzyme_query = query.to_string();
+                            submit_show = true;
+                        }
+                        default_star(ui, query, default.as_deref(), pending);
+                    });
+                }
+                if !stored.lists.is_empty() {
+                    ui.separator();
+                    ui.weak("My lists");
+                    for (name, enzymes) in &stored.lists {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .selectable_label(
+                                    self.enzyme_query.eq_ignore_ascii_case(name),
+                                    name,
+                                )
+                                .on_hover_text(enzymes.join(", "))
+                                .clicked()
+                            {
+                                self.enzyme_query = name.clone();
+                                submit_show = true;
+                            }
+                            default_star(ui, name, default.as_deref(), pending);
+                            if ui
+                                .small_button(egui_phosphor::regular::TRASH)
+                                .on_hover_text("Delete this list")
+                                .clicked()
+                            {
+                                pending.push((
+                                    AppCommand::Viewer(
+                                        seqforge_core::ViewerRequest::EnzymeListDelete {
+                                            name: name.clone(),
+                                        },
+                                    ),
+                                    None,
+                                ));
+                            }
+                        });
                     }
                 }
             });
@@ -152,27 +226,116 @@ impl InspectorState {
                     None,
                 ));
             }
+            // Digest: every way to choose the enzymes (the Enzymes menu has the same four).
+            let has_cut_selected = matches!(
+                self.selected,
+                Some(super::SelectedNoun::CutSite(_) | super::SelectedNoun::CutFragment(..))
+            );
+            let n_shown = self.active_enzymes.len();
+            ui.menu_button(format!("{} Digest \u{25be}", egui_phosphor::regular::SCISSORS), |ui| {
+                if ui
+                    .add_enabled(has_cut_selected, egui::Button::new("Digest with Selected Enzyme(s)"))
+                    .on_hover_text(
+                        "Digest with the enzyme of the selected cut site, or both enzymes of the selected \
+                         fragment (click a cut site; Shift-click a second)",
+                    )
+                    .clicked()
+                {
+                    pending.push((AppCommand::DigestSelected, None));
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(n_shown > 0, egui::Button::new(format!("Digest with Shown Enzymes ({n_shown})")))
+                    .on_hover_text("Digest with every enzyme in the list below (digest --enzymes)")
+                    .clicked()
+                {
+                    pending.push((AppCommand::DigestShown, None));
+                    ui.close_menu();
+                }
+                ui.menu_button("Digest with List", |ui| {
+                    // Read the saved lists while the menu is open, so one saved from the CLI shows.
+                    let stored = seqforge_session::EnzymeLists::load(&seqforge_session::enzyme_lists::default_path())
+                        .unwrap_or_default();
+                    for &(label, query) in PRESET_MENU {
+                        if ui.button(label).on_hover_text(format!("Digest with {query}")).clicked() {
+                            pending.push((AppCommand::DigestWithList { name: query.to_string() }, None));
+                            ui.close_menu();
+                        }
+                    }
+                    if !stored.lists.is_empty() {
+                        ui.separator();
+                        ui.weak("My lists");
+                        for (name, enzymes) in &stored.lists {
+                            if ui.button(name).on_hover_text(enzymes.join(", ")).clicked() {
+                                pending.push((AppCommand::DigestWithList { name: name.clone() }, None));
+                                ui.close_menu();
+                            }
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Digest with a built-in set or one of your saved lists");
+                if ui
+                    .button("Digest with Chosen Enzymes\u{2026}")
+                    .on_hover_text("Pick which enzymes to digest with, or widen the choice to every enzyme")
+                    .clicked()
+                {
+                    pending.push((AppCommand::OpenDigestDialog, None));
+                    ui.close_menu();
+                }
+            })
+            .response
+            .on_hover_text("Open a Fragments view: the digest of this molecule, choosing which enzymes to use");
             if ui
                 .add_enabled(
                     !self.active_enzymes.is_empty(),
-                    egui::Button::new(format!("{} Digest", egui_phosphor::regular::SCISSORS)),
+                    egui::Button::new(format!(
+                        "{} Save list\u{2026}",
+                        egui_phosphor::regular::FLOPPY_DISK
+                    )),
                 )
                 .on_hover_text(
-                    "Open a Fragments view — the digest of this molecule with the shown enzymes",
+                    "Save the shown enzymes as a named list you can reuse or make the default",
                 )
                 .clicked()
             {
-                pending.push((
-                    AppCommand::Viewer(seqforge_core::ViewerRequest::Digest {
-                        enzymes: self.active_enzymes.clone(),
-                        circular: false,
-                        input: None,
-                        target: Target::active(),
-                    }),
-                    None,
-                ));
+                self.saving_list = !self.saving_list;
             }
         });
+        // Save the shown enzymes as a named list (one inline row, not a dialog).
+        if self.saving_list {
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.new_list_name)
+                        .hint_text("List name")
+                        .desired_width(ui.available_width() - 120.0),
+                );
+                let name = self.new_list_name.trim().to_string();
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let can_save = !name.is_empty() && !self.active_enzymes.is_empty();
+                let clicked = ui
+                    .add_enabled(can_save, egui::Button::new("Save"))
+                    .clicked();
+                if clicked || (enter && can_save) {
+                    pending.push((
+                        AppCommand::Viewer(seqforge_core::ViewerRequest::EnzymeListSave {
+                            name,
+                            enzymes: Vec::new(),
+                            from_view: true,
+                            target: Target::active(),
+                        }),
+                        None,
+                    ));
+                    self.new_list_name.clear();
+                    self.saving_list = false;
+                }
+                if ui.button("Cancel").clicked() {
+                    self.new_list_name.clear();
+                    self.saving_list = false;
+                }
+            });
+        }
         if submit_show {
             pending.push((
                 AppCommand::SubmitEnzymes {
@@ -206,7 +369,9 @@ impl InspectorState {
         let rows = enzyme_rows(&self.active_enzymes, &self.cut_sites);
         if rows.is_empty() {
             ui.add_space(8.0);
-            ui.vertical_centered(|ui| ui.weak("No enzymes shown — type a query above (or ⌘E)."));
+            ui.vertical_centered(|ui| {
+                ui.weak("No enzymes shown — type a query above (or choose enzymes from the Enzymes menu).")
+            });
             return;
         }
         let total: usize = rows.iter().map(|r| r.sites.len()).sum();
@@ -225,12 +390,14 @@ impl InspectorState {
         // The selected cut site (map↔panel sync) — read before the mutable
         // `expanded` borrow. A selected multi-site enzyme reveals its sub-rows
         // (so the specific site shows) without fighting the manual expand toggle.
-        let sel_cut = match &self.selected {
-            Some(super::SelectedNoun::CutSite(k)) => Some(k.clone()),
-            _ => None,
+        // One cut site, or both ends of a shift-selected fragment.
+        let sel_cuts: Vec<CutSiteKey> = match &self.selected {
+            Some(super::SelectedNoun::CutSite(k)) => vec![k.clone()],
+            Some(super::SelectedNoun::CutFragment(a, b)) => vec![a.clone(), b.clone()],
+            _ => Vec::new(),
         };
         let owns_selected = |r: &crate::overlay::EnzymeRow| {
-            sel_cut.as_ref().is_some_and(|k| {
+            sel_cuts.iter().any(|k| {
                 k.enzyme == r.name
                     && r.sites
                         .iter()
@@ -254,13 +421,33 @@ impl InspectorState {
                 };
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
-                    // ▸/▾ for multi-site (expandable); spacer otherwise.
-                    let prefix = match n {
-                        0 | 1 => "   ",
-                        _ if show_sites => "▾ ",
-                        _ => "▸ ",
-                    };
-                    let display_name = format!("{prefix}{}{methyl_star}", r.name);
+                    // Disclosure gutter: a fixed-width cell on *every* row, holding
+                    // ▸/▾ only for a multi-site enzyme. Names therefore all start at
+                    // the same x (level one); a multi-site enzyme's sites are the
+                    // only thing on level two.
+                    let mut toggle_from_gutter = false;
+                    let (gutter, gutter_resp) = ui.allocate_exact_size(
+                        egui::vec2(GUTTER_W, ui.spacing().interact_size.y),
+                        if n > 1 {
+                            egui::Sense::click()
+                        } else {
+                            egui::Sense::hover()
+                        },
+                    );
+                    if n > 1 {
+                        let tri = if show_sites { "▾" } else { "▸" };
+                        ui.painter().text(
+                            gutter.center(),
+                            egui::Align2::CENTER_CENTER,
+                            tri,
+                            egui::TextStyle::Monospace.resolve(ui.style()),
+                            ui.visuals().weak_text_color(),
+                        );
+                        toggle_from_gutter = gutter_resp
+                            .on_hover_text(if show_sites { "Collapse" } else { "Show sites" })
+                            .clicked();
+                    }
+                    let display_name = format!("{}{methyl_star}", r.name);
                     let name = if n == 0 {
                         egui::RichText::new(display_name).monospace().weak()
                     } else {
@@ -278,20 +465,34 @@ impl InspectorState {
                     let resp = ui
                         .add_enabled(n > 0, egui::SelectableLabel::new(highlighted, name))
                         .on_hover_text(hover);
+                    if toggle_from_gutter && n > 1 {
+                        if is_expanded {
+                            expanded.remove(&r.name);
+                        } else {
+                            expanded.insert(r.name.clone());
+                        }
+                    }
                     if resp.clicked() {
                         if n == 1 {
                             let s = &r.sites[0];
-                            pending.push((
-                                AppCommand::RevealCutSite {
-                                    key: CutSiteKey {
-                                        enzyme: r.name.clone(),
-                                        recognition_start: s.recognition_start,
+                            let key = CutSiteKey {
+                                enzyme: r.name.clone(),
+                                recognition_start: s.recognition_start,
+                            };
+                            // Shift-click extends the selection from the selected cut
+                            // to this one, cut to cut on both strands.
+                            if ui.input(|i| i.modifiers.shift) {
+                                pending.push((AppCommand::ExtendCutSelection { to: key }, None));
+                            } else {
+                                pending.push((
+                                    AppCommand::RevealCutSite {
+                                        key,
+                                        start: s.recognition_start,
+                                        end: s.recognition_end,
                                     },
-                                    start: s.recognition_start,
-                                    end: s.recognition_end,
-                                },
-                                None,
-                            ));
+                                    None,
+                                ));
+                            }
                         } else if n > 1 {
                             if is_expanded {
                                 expanded.remove(&r.name);
@@ -324,7 +525,7 @@ impl InspectorState {
                 // Per-site sub-rows for an expanded / selected multi-site enzyme.
                 if show_sites {
                     for s in &r.sites {
-                        let site_selected = sel_cut.as_ref().is_some_and(|k| {
+                        let site_selected = sel_cuts.iter().any(|k| {
                             k.enzyme == r.name && k.recognition_start == s.recognition_start
                         });
                         let site_methyl = cutsite_state(
@@ -339,25 +540,37 @@ impl InspectorState {
                             methyl_label_suffix(site_methyl)
                         );
                         ui.horizontal(|ui| {
-                            ui.add_space(28.0);
+                            // One level in from the enzyme names (which sit at
+                            // 6 + gutter), not level with them.
+                            ui.add_space(6.0 + GUTTER_W + SITE_INDENT);
                             if ui
                                 .add(egui::SelectableLabel::new(
                                     site_selected,
                                     methyl_rich_text(label, site_methyl, theme),
                                 ))
+                                .on_hover_text(
+                                    "Click to select this site. Shift-click to select from the \
+                                     selected cut to this one, on both strands.",
+                                )
                                 .clicked()
                             {
-                                pending.push((
-                                    AppCommand::RevealCutSite {
-                                        key: CutSiteKey {
-                                            enzyme: r.name.clone(),
-                                            recognition_start: s.recognition_start,
+                                let key = CutSiteKey {
+                                    enzyme: r.name.clone(),
+                                    recognition_start: s.recognition_start,
+                                };
+                                if ui.input(|i| i.modifiers.shift) {
+                                    pending
+                                        .push((AppCommand::ExtendCutSelection { to: key }, None));
+                                } else {
+                                    pending.push((
+                                        AppCommand::RevealCutSite {
+                                            key,
+                                            start: s.recognition_start,
+                                            end: s.recognition_end,
                                         },
-                                        start: s.recognition_start,
-                                        end: s.recognition_end,
-                                    },
-                                    None,
-                                ));
+                                        None,
+                                    ));
+                                }
                             }
                         });
                     }

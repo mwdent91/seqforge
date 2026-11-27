@@ -26,6 +26,19 @@ directories = "5"
 # Direct OS clipboard (text mirror). Do not rely on egui-winit's transitive copy.
 arboard = { version = "3", default-features = false }
 interprocess = "2.4.4"
+trash = "5.2.9"
+# Peptide snapshots: write the captured picture as PNG or JPEG.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+# The Windows executable's own icon (Explorer, the Start menu, a pinned taskbar button).
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+# The macOS bundle (`cargo bundle`) takes the same icon from assets/.
+[package.metadata.bundle]
+name = "SeqForge"
+identifier = "dev.seqforge.SeqForge"
+icon = ["assets/icon.icns", "assets/icon-512.png"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3", features = ["NSPasteboard"] }

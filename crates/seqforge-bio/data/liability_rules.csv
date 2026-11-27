@@ -1,0 +1,16 @@
+id,class,motif,cdr,framework,constant,note
+deamid-NG,Deamidation,NG,high,medium,medium,Asn before Gly deamidates fastest (succinimide intermediate).
+deamid-NX,Deamidation,N[STHN],medium,low,low,Asn before Ser / Thr / His / Asn deamidates at a lower rate.
+deamid-NA,Deamidation,NA,low,low,low,Asn before Ala deamidates slowly in most contexts.
+isom-DG,Isomerization,DG,high,medium,medium,Asp before Gly isomerizes to iso-Asp.
+isom-DX,Isomerization,D[STDH],medium,low,low,Asp before Ser / Thr / Asp / His can isomerize.
+isom-DA,Isomerization,DA,low,low,low,Asp before Ala isomerizes slowly in most contexts.
+frag-DP,Fragmentation,DP,medium,medium,low,The Asp-Pro bond is acid-labile and can cleave.
+oxid-M,Oxidation,M,high,low,low,Met is oxidized by peroxides and light.
+oxid-W,Oxidation,W,high,none,none,Trp in a CDR is prone to oxidation.
+cys-noncanonical,Free cysteine,C,high,high,medium,"A Cys other than the two that close a variable domain's disulfide, or one added to a constant region, can stay unpaired and scramble disulfides (a deliberate engineered pair, such as a knob-and-hole bridge, is the exception)."
+integrin-RGD,Integrin binding,RGD,medium,medium,medium,Arg-Gly-Asp binds integrins.
+integrin-NGR,Integrin binding,NGR,medium,medium,medium,Asn-Gly-Arg converts to the integrin-binding iso-Asp-Gly-Arg.
+glycation-K,Glycation,K[EDK],low,none,none,Lys next to an acidic or basic residue is prone to glycation.
+pyroglu,Terminal,^[QE],info,info,info,An N-terminal Gln or Glu cyclizes to pyroglutamate.
+cterm-lys,Terminal,K$,info,info,info,A C-terminal Lys is often clipped.

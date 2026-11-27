@@ -47,6 +47,7 @@ mod tests {
     fn frag(tag: u8) -> Fragment {
         Fragment {
             slice: SeqSlice {
+                molecule: Default::default(),
                 bytes: vec![tag],
                 features: vec![],
                 primers: vec![],

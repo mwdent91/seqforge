@@ -11,7 +11,7 @@ use seqforge_core::{PrimerInfo, Strand};
 
 use crate::config::Theme;
 
-/// Tone for a row's state dot / name (mapped to a colour at render time).
+/// Tone for a row's state dot / name (mapped to a color at render time).
 pub(super) enum Tone {
     Normal,
     Warn,
@@ -109,8 +109,8 @@ pub(super) fn visibility_button(ui: &mut egui::Ui, visible: bool) -> egui::Respo
 }
 
 /// Paint a primer state dot (filled for Confirmed/Drifted, hollow ring for
-/// Detached), coloured by tone. Painted rather than a font glyph because the
-/// bundled font tofus ●◐○, and colour is the primary signal for a status dot.
+/// Detached), colored by tone. Painted rather than a font glyph because the
+/// bundled font tofus ●◐○, and color is the primary signal for a status dot.
 fn state_dot(ui: &mut egui::Ui, theme: &Theme, tone: &Tone) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 14.0), egui::Sense::hover());
     let color = tone_color(ui, theme, tone);

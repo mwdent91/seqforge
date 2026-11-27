@@ -7,8 +7,7 @@ use seqforge_core::{
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{BufReader, BufWriter};
+
 use std::path::Path;
 
 use crate::BioError;
@@ -36,8 +35,9 @@ struct PrimerNote {
 }
 
 pub fn load(path: &Path) -> Result<Document, BioError> {
-    let file = File::open(path)?;
-    let mut reader = SeqReader::new(BufReader::new(file));
+    // A protein record's `aa` LOCUS is rewritten into a form the reader accepts.
+    let (text, is_protein) = crate::molecule::genbank_text(path)?;
+    let mut reader = SeqReader::new(std::io::Cursor::new(text.into_bytes()));
     let gb_seq = reader.next().ok_or(BioError::EmptyFile)??;
 
     let name = gb_seq.name.clone().unwrap_or_else(|| {
@@ -71,12 +71,62 @@ pub fn load(path: &Path) -> Result<Document, BioError> {
 
     Ok(Document {
         name,
+        molecule: if is_protein {
+            seqforge_core::Molecule::Protein
+        } else {
+            seqforge_core::Molecule::Dna
+        },
         sequence,
         topology,
         features,
         primers,
         source_path: Some(path.to_owned()),
+        look: None,
     })
+}
+
+/// Qualifiers that can name a record, best name first. A GenBank record has no
+/// single "name" field: `/label` is the display name, `/gene` and `/product` are
+/// what the record *is*, and `/note` is free text of last resort.
+const NAME_KEYS: [&str; 4] = ["label", "gene", "product", "note"];
+
+/// The name a record's qualifiers give it, by [`NAME_KEYS`] priority (not by
+/// the order the qualifiers happen to appear in the file).
+fn derive_name<'a>(
+    quals: impl Iterator<Item = (&'a str, Option<&'a str>)> + Clone,
+) -> Option<String> {
+    NAME_KEYS.iter().find_map(|key| {
+        quals
+            .clone()
+            .find(|(k, v)| k == key && v.is_some())
+            .and_then(|(_, v)| v.map(str::to_owned))
+    })
+}
+
+/// Make sure reading `qualifiers` back gives `name`: when it would not (no
+/// name-bearing qualifier at all, a `/note` that would win, an old `/label` after
+/// a rename), write a `/label` carrying `name`. Without this, a feature added or
+/// renamed inside SeqForge came back from a saved file named after its note.
+///
+/// `fallback` is the name a record with no name-bearing qualifier reads as (a
+/// feature's kind), which needs no `/label`.
+fn ensure_label(
+    qualifiers: &mut Vec<(Cow<'static, str>, Option<String>)>,
+    name: &str,
+    fallback: Option<&str>,
+) {
+    if name.is_empty() {
+        return;
+    }
+    let derived = derive_name(qualifiers.iter().map(|(k, v)| (k.as_ref(), v.as_deref())))
+        .or_else(|| fallback.map(str::to_owned));
+    if derived.as_deref() == Some(name) {
+        return;
+    }
+    match qualifiers.iter_mut().find(|(k, _)| k == "label") {
+        Some((_, v)) => *v = Some(name.to_owned()),
+        None => qualifiers.push((Cow::Borrowed("label"), Some(name.to_owned()))),
+    }
 }
 
 fn map_feature(f: &GbFeature, len: usize, circular: bool) -> Option<Feature> {
@@ -86,11 +136,7 @@ fn map_feature(f: &GbFeature, len: usize, circular: bool) -> Option<Feature> {
     let (location, strand) = map_location(&f.location, len, circular)?;
     let raw_kind = f.kind.to_string();
 
-    let label = f
-        .qualifiers
-        .iter()
-        .find(|(k, _)| k == "label" || k == "gene" || k == "product" || k == "note")
-        .and_then(|(_, v)| v.clone())
+    let label = derive_name(f.qualifiers.iter().map(|(k, v)| (k.as_ref(), v.as_deref())))
         .unwrap_or_else(|| raw_kind.clone());
 
     // Preserve every qualifier, including flag-style (`None`-valued) ones.
@@ -158,11 +204,7 @@ fn map_primer(f: &GbFeature, seq: &[u8]) -> Option<Primer> {
     // Name from a name-bearing qualifier; left empty when the record has none,
     // so `Annotations::from_parts` assigns a unique `Primer N` default via the
     // shared generator (decision 9) rather than a colliding literal.
-    let name = f
-        .qualifiers
-        .iter()
-        .find(|(k, _)| k == "label" || k == "gene" || k == "product" || k == "note")
-        .and_then(|(_, v)| v.clone())
+    let name = derive_name(f.qualifiers.iter().map(|(k, v)| (k.as_ref(), v.as_deref())))
         .unwrap_or_default();
 
     // Preserve every qualifier except our own `/seqforge_primer` note, which is
@@ -388,13 +430,20 @@ fn geometry_to_gb(loc: &CoreLocation, len: usize) -> Location {
 
 /// Write a `Buffer` + `Annotations` to a GenBank file at `path`.
 pub fn write(buf: &Buffer, ann: &Annotations, path: &Path) -> Result<(), BioError> {
+    std::fs::write(path, render(buf, ann)?)?;
+    Ok(())
+}
+
+/// The GenBank text of one record (a file of several is these one after another).
+pub fn render(buf: &Buffer, ann: &Annotations) -> Result<Vec<u8>, BioError> {
     let mut seq = Seq::empty();
     seq.name = Some(buf.name.clone());
     seq.topology = match buf.topology {
         Topology::Circular => GbTopology::Circular,
         Topology::Linear => GbTopology::Linear,
     };
-    seq.molecule_type = Some("DNA".to_string());
+    let protein = buf.molecule.is_protein();
+    seq.molecule_type = Some(if protein { "AA" } else { "DNA" }.to_string());
     seq.len = Some(buf.text.len());
     seq.seq = buf.text.clone();
 
@@ -410,9 +459,14 @@ pub fn write(buf: &Buffer, ann: &Annotations, path: &Path) -> Result<(), BioErro
     gb_features.extend(ann.primers().filter_map(primer_to_gb));
     seq.features = gb_features;
 
-    let file = File::create(path)?;
-    seq.write(BufWriter::new(file))
-        .map_err(|e| BioError::Write(e.to_string()))
+    // The writer always says `bp`; a protein record says `aa`.
+    let mut out: Vec<u8> = Vec::new();
+    seq.write(&mut out)
+        .map_err(|e| BioError::Write(e.to_string()))?;
+    if protein {
+        out = crate::molecule::protein_locus(&String::from_utf8_lossy(&out)).into_bytes();
+    }
+    Ok(out)
 }
 
 fn feature_to_gb(f: &Feature, len: usize) -> GbFeature {
@@ -425,6 +479,8 @@ fn feature_to_gb(f: &Feature, len: usize) -> GbFeature {
         .iter()
         .map(|(k, v)| (Cow::Owned(k.clone()), v.clone()))
         .collect();
+
+    ensure_label(&mut qualifiers, &f.label, Some(&f.raw_kind));
 
     if let Some(lineage) = &f.lineage {
         if let Ok(json) = serde_json::to_string(lineage) {
@@ -465,18 +521,11 @@ fn primer_to_gb(p: &Primer) -> Option<GbFeature> {
         .map(|(k, v)| (Cow::Owned(k.clone()), v.clone()))
         .collect();
 
-    // The name is derived from a name-bearing qualifier on load. When the primer
-    // carries none — e.g. one created programmatically (Phase 2.1), not parsed
-    // from a file — emit a `/label` so the name survives the round-trip. When one
-    // already exists (a preserved `/note`, the usual loaded case), it round-trips
-    // natively and we don't double-write.
-    let has_name_qualifier = p
-        .qualifiers
-        .keys()
-        .any(|k| k == "label" || k == "gene" || k == "product" || k == "note");
-    if !has_name_qualifier && !p.name.is_empty() {
-        qualifiers.push((Cow::Borrowed("label"), Some(p.name.clone())));
-    }
+    // The name is derived from a name-bearing qualifier on load. When the primer's
+    // qualifiers would not give back its name — none at all (one created inside
+    // SeqForge), or a `/note` that would win — emit a `/label` so the name survives
+    // the round-trip. When they already do (the usual loaded case) nothing is added.
+    ensure_label(&mut qualifiers, &p.name, None);
 
     if let Ok(json) = serde_json::to_string(&PrimerNote {
         sequence: p.sequence.clone(),

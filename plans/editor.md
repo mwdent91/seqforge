@@ -605,8 +605,8 @@ Six refinements the surrounding code forces (each folded into a sub-step below):
 
 **Design (decided — keep consistent):**
 - **Preview = committed buffer with `apply_splice` speculatively applied.** `apply_splice` already does the text splice *and* the feature-shift policy — the exact transform commit runs — so rendering the speculative result **guarantees preview == post-commit state** (one code path, zero divergence). On `Enter`, the real `apply_splice` runs. This *deletes* the special-case ghost-drawing from 13.4.
-- **Track-changes styling (separate visual channel — bases are already per-nucleotide coloured via `theme.bases.for_base`, so changes use background + line, never foreground):**
-  - **Insert / added** → faint **green background** behind the new bases, reflowed inline (glyphs keep their A/C/G/T colour).
+- **Track-changes styling (separate visual channel — bases are already per-nucleotide colored via `theme.bases.for_base`, so changes use background + line, never foreground):**
+  - **Insert / added** → faint **green background** behind the new bases, reflowed inline (glyphs keep their A/C/G/T color).
   - **Delete** → faint **red background + strikethrough**, bases **kept visible** (not removed) so the user verifies what's leaving — the deliberate-edit goal. *(Chosen over the realized-removal + junction-caret variant: keep-struck verifies what's lost, needs no virtual buffer for deletes, and matches Word/Docs track-changes.)*
   - **Replace** → ~~old (red, struck)~~ **new (green)** adjacent.
 - **Footer summary line** per op: `Insert 6 bp · ⏎ commit · esc cancel` / `Delete 10 bp …` / `Replace 4→6 bp …`.
@@ -682,7 +682,7 @@ untouched):
   styling.** The 2px accent rectangle around the focused view pane was removed
   (read as noise, especially single-pane). The focus cue is now the tab title:
   egui_dock 0.16's `Style::from_egui` (already used) colors the focused leaf's
-  tab with `strong_text_color()` (white) and the rest with `text_color()` (grey)
+  tab with `strong_text_color()` (white) and the rest with `text_color()` (gray)
   — theme-aware, for free. **No custom `title()` styling** (an earlier
   hand-rolled `RichText` override was redundant with the library and removed).
   Caveat: the cue follows egui_dock's internal focused-leaf, not our
@@ -732,7 +732,7 @@ cancels a pending stage. 64 `seqforge-app` tests + clippy + fmt green.
 - [x] **New Feature = modal dialog** (`Tools → New Feature from Selection…`; label, kind dropdown, strand; Create/Cancel; start/end pre-filled from the selection). `Overlay::NewFeature` rendered as a centered `egui::Window` in `app.rs::show_feature_modals`; one `SubmitNewFeature` → one `AddFeature`.
 - [x] Right-click on annotation bar: context menu `Rename…` / `Remove` / `Translate` → one `RenameFeature` / `RemoveFeature` each (by `FeatureId`). The feature under the secondary click is captured into `SequenceView.context_feature` so the menu closure acts on a stable id.
 - [x] `AddFeature` validates `start < end <= buf.len()`. Sets `raw_kind` to the GenBank vocabulary string for the chosen kind (`FEATURE_KINDS` dropdown).
-- [x] **Read-only CDS translation display.** `seqforge-bio::translate` + hand-rolled codon table (NCBI transl_table 1 — rust-bio/gb-io ship no genetic code). **IUPAC ambiguity is resolved by consensus** (expand each degenerate base, translate all concrete combinations, emit the AA iff they agree else `X` — the EMBOSS/BioPython method; `GGN→G`, `MGR→R`, `TAR→*`). Selected CDS feature auto-shows a truncated protein in the status bar (frame from `/codon_start`, strand from the feature). On-demand `Translation` window: single strand+frame picker **or an "All 6 frames" grid** (+1/+2/+3, −1/−2/−3); opened from the context menu (prefilled for CDS) or `Tools → Translate Selection…`. `seqforge translate <file> --start --end --strand --frame` CLI command. *(The in-viewer translation lane is now in scope — see 14e below. Protein-level editing and per-feature colour override remain post-v0.2.)*
+- [x] **Read-only CDS translation display.** `seqforge-bio::translate` + hand-rolled codon table (NCBI transl_table 1 — rust-bio/gb-io ship no genetic code). **IUPAC ambiguity is resolved by consensus** (expand each degenerate base, translate all concrete combinations, emit the AA iff they agree else `X` — the EMBOSS/BioPython method; `GGN→G`, `MGR→R`, `TAR→*`). Selected CDS feature auto-shows a truncated protein in the status bar (frame from `/codon_start`, strand from the feature). On-demand `Translation` window: single strand+frame picker **or an "All 6 frames" grid** (+1/+2/+3, −1/−2/−3); opened from the context menu (prefilled for CDS) or `Tools → Translate Selection…`. `seqforge translate <file> --start --end --strand --frame` CLI command. *(The in-viewer translation lane is now in scope — see 14e below. Protein-level editing and per-feature color override remain post-v0.2.)*
 - [x] Annotation mutations bump `buf.version` (via `workspace.edit_annotations`) so feature-stacking / minimap caches invalidate.
 
 **Done when:** Create a CDS over a selection (modal), rename it, delete it (right-click), undo each, see its translation, reload the file and the change is on disk; `remove-feature --id`/`rename-feature --id` and `seqforge translate` work from the CLI. *(CLI paths + unit tests verified; interactive GUI walk — modal/context-menu/window — pending manual confirmation.)*
@@ -744,13 +744,13 @@ cancels a pending stage. 64 `seqforge-app` tests + clippy + fmt green.
 - [x] **Unified feature Edit.** `ViewerRequest::UpdateFeature { id, kind?, label?, strand?, start?, end?, view }` — undoable annotation edit (rides `workspace.edit_annotations`; only supplied fields change; validates `start < end <= len`). CLI `--id`. GUI: an **Edit Feature** modal (double-click a feature, or context-menu `Edit…`) pre-filled with all fields → one `UpdateFeature`; `Rename…` stays.
 - [x] **ORF engine (`seqforge-bio`).** `find_orfs(seq, min_aa, met_to_stop, include_reverse) -> Vec<Orf>` (forward-coord range, strand, frame, aa length); pure + tested (Met→stop default; reverse-strand coords mapped to forward). `seqforge orfs <file> --min-aa --stop-to-stop --forward-only` local CLI command.
 - [x] **Translation band (viewer).** Per-view `TranslationDisplay { frames: [bool; 6], show_cds, show_orfs }` (transient). Block layout grows a **translation band between the bottom strand and the annotation bars**; one **codon-aligned AA lane renderer** memoized on `(version, display)` (`SequenceView.translation_cache`) serves **global frame lanes** and a merged **CDS lane** (each CDS in its `/codon_start` frame). AA centered on its codon's middle column; reverse-frame AAs map back to forward columns. Suppressed while staging. `View → Translation` submenu toggles frames / CDS / Show ORFs.
-- [x] **ORF emphasis + promote.** With *Show ORFs*, frame lanes colour stops (red) and starts (green) and wash the Met→stop runs. Right-click an ORF run → **Annotate as CDS feature** (reuses `AddFeature`) — the only place an ORF becomes a feature.
+- [x] **ORF emphasis + promote.** With *Show ORFs*, frame lanes color stops (red) and starts (green) and wash the Met→stop runs. Right-click an ORF run → **Annotate as CDS feature** (reuses `AddFeature`) — the only place an ORF becomes a feature.
 #### 14e polish — presentation follow-ups *(in progress)*
 
 Two `viewer.rs`/`theme.rs` refinements taken as a single pass after the functional
 14e work (both were deferred; neither changes the mutation/derivation paths):
 
-- [x] **ORF colours → theme.** *(Done, `0d94cb9`.)* stop/start/ORF-wash promoted from
+- [x] **ORF colors → theme.** *(Done, `0d94cb9`.)* stop/start/ORF-wash promoted from
   fixed RGB in `viewer.rs` into a `TranslationColors` theme struct
   (`#[serde(default)]`, `HexColor` fields), added as `Theme.translation`; read via
   `cfg.theme.translation.*`.

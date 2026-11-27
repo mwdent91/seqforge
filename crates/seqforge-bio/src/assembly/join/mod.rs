@@ -10,9 +10,11 @@
 //! sibling module.
 
 mod ends;
+mod gibson;
 mod golden_gate;
 mod ligate;
 
+pub use gibson::overlap as gibson_overlap;
 pub use ends::{
     HarvestedOverhang, JoinProbe, JunctionReport, harvest_junction_overhangs, probe_join,
 };
@@ -20,9 +22,10 @@ pub use ends::{
 use seqforge_core::{Fragment, JoinKind, TopologyIntent};
 
 /// Join one combo of fragments into product(s), filtered by topology intent.
-pub(super) fn join(kind: &JoinKind, frags: Vec<Fragment>, intent: TopologyIntent) -> Vec<Fragment> {
+pub fn join(kind: &JoinKind, frags: Vec<Fragment>, intent: TopologyIntent) -> Vec<Fragment> {
     match kind {
         JoinKind::Ligate => ligate::ligate(frags, intent),
         JoinKind::GoldenGate { .. } => golden_gate::golden_gate(frags, intent),
+        JoinKind::Gibson { min_overlap } => gibson::gibson(frags, *min_overlap, intent),
     }
 }

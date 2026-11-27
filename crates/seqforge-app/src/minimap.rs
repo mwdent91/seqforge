@@ -13,7 +13,7 @@
 use std::f32::consts::{PI, TAU};
 
 use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Vec2};
-use seqforge_core::{Annotations, BufferId, FeatureId, FeatureKind, Strand, Target, ViewerRequest};
+use seqforge_core::{Annotations, BufferId, FeatureId, Strand, Target, ViewerRequest};
 
 use crate::cache::Cache;
 use crate::command::{AppCommand, PendingCommand};
@@ -40,7 +40,7 @@ struct MinimapGeom {
 /// A pre-tessellated arc approximated as a polyline.
 #[derive(Clone)]
 struct PaintArc {
-    /// Arc centre coordinates relative to the panel's top-left (not
+    /// Arc center coordinates relative to the panel's top-left (not
     /// absolute screen coords). Translated to screen in `show()`.
     points: Vec<Pos2>,
     color: Color32,
@@ -74,10 +74,10 @@ fn build_circular_geom(
 
     let mut arcs = Vec::with_capacity(ann.len());
     for feat in ann.iter() {
-        if !visibility.visible(FeatureKind::classify(&feat.raw_kind), feat.id) {
+        if !visibility.visible(&feat.raw_kind, feat.id) {
             continue;
         }
-        let color = theme.feature_color(FeatureKind::classify(&feat.raw_kind));
+        let color = theme.feature_swatch(feat);
         // One arc per linear run (`Feature::pieces`) — the same origin-split the
         // main viewer derives from, so an origin-spanning feature draws as its two
         // arms meeting at the origin instead of a near-full ring (the old hull
@@ -134,7 +134,7 @@ fn build_linear_geom(
     // (matches the main viewer), so the packing below is over the visible set.
     let visible: Vec<&seqforge_core::Feature> = ann
         .iter()
-        .filter(|f| visibility.visible(FeatureKind::classify(&f.raw_kind), f.id))
+        .filter(|f| visibility.visible(&f.raw_kind, f.id))
         .collect();
 
     // Feature rows packed identically to the text viewer's stacking.
@@ -172,7 +172,7 @@ fn build_linear_geom(
                     settings.linear_feature_row_height,
                 ),
             ),
-            color: theme.feature_color(FeatureKind::classify(&feat.raw_kind)),
+            color: theme.feature_swatch(feat),
             feat_id: feat.id,
             strand: feat.strand,
         });
@@ -193,7 +193,7 @@ fn visibility_fingerprint(v: &FeatureVisibility) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     v.show_all.hash(&mut h);
-    let mut kinds: Vec<u8> = v.hidden_kinds.iter().map(|k| *k as u8).collect();
+    let mut kinds: Vec<&str> = v.hidden_kinds.iter().map(String::as_str).collect();
     kinds.sort_unstable();
     kinds.hash(&mut h);
     let mut ids: Vec<u64> = v.hidden_ids.iter().map(|id| id.0).collect();
@@ -301,7 +301,7 @@ impl MiniMap {
                 "linear"
             };
             ui.add(egui::Label::new(egui::RichText::new(&snap.display_name).strong()).truncate());
-            // Use the regular text colour at slight de-emphasis instead
+            // Use the regular text color at slight de-emphasis instead
             // of `weak_text_color`, which is too faded against the panel
             // background to read at a glance.
             ui.label(
@@ -313,7 +313,7 @@ impl MiniMap {
 
         // ── Allocate panel ───────────────────────────────────────────────────
         // Fill the available pane rather than capping — the pane is already
-        // user-resizable so dynamic sizing is the correct behaviour.
+        // user-resizable so dynamic sizing is the correct behavior.
         let available_w = ui.available_width().max(60.0);
         let available_h = ui.available_height();
         let m = &cfg.settings.minimap;

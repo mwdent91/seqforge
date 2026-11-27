@@ -50,6 +50,16 @@ Sources include Potapov et al., ACS Synth. Biol. 7(11):2665–2674 (2018)
 (MIT). See `crates/seqforge-fidelity/ATTRIBUTION.md` for full citations and
 license notes.
 
+Common-features library (seqforge-bio)
+--------------------------------------
+
+The entries in `crates/seqforge-bio/data/common_features.csv` are curated from
+the open-source `genepad-commonfeatures` collection, which its README releases
+under the MIT License; the sequences themselves are factual public data drawn
+from NCBI GenBank records, the iGEM Registry of Standard Biological Parts and
+standard published sequences. Names, kinds, notes and the one-feature-per-row
+layout were rewritten for SeqForge. See `crates/seqforge-bio/data/README.md`.
+
 Rust crate dependencies
 -----------------------
 
@@ -58,3 +68,55 @@ SeqForge depends on third-party crates from crates.io (e.g. `bio`, `gb-io`,
 
   cargo install cargo-license   # once
   cargo license
+
+Codon usage tables (seqforge-bio)
+---------------------------------
+
+`crates/seqforge-bio/src/codon_tables.csv` holds the codon usage of Homo sapiens,
+Mus musculus, Rattus norvegicus, Cricetulus griseus, Escherichia coli K-12 (W3110)
+and Nicotiana benthamiana, copied from the Codon Usage Database
+(https://www.kazusa.or.jp/codon/), which derives them from GenBank.
+
+  Nakamura, Y., Gojobori, T., Ikemura, T.
+  Codon usage tabulated from international DNA sequence databases: status for
+  the year 2000. Nucleic Acids Res. 28: 292 (2000).
+
+SeqForge can also download further tables from that site on request.
+
+Protein substitution matrices (seqforge-bio)
+--------------------------------------------
+
+`crates/seqforge-bio/src/matrices/BLOSUM62` and `PAM250` are the NCBI BLAST
+matrix files (https://ftp.ncbi.nih.gov/blast/matrices/), unchanged. BLOSUM:
+Henikoff, S., Henikoff, J.G. Proc. Natl. Acad. Sci. USA 89: 10915 (1992). PAM:
+Dayhoff, M.O., Schwartz, R.M., Orcutt, B.C. Atlas of Protein Sequence and
+Structure 5 (Suppl. 3): 345 (1978).
+
+Antibody numbering (seqforge-bio)
+---------------------------------
+
+`crates/seqforge-bio/src/antibody_scheme.rs` is a port to Rust of the numbering-scheme
+functions of ANARCI (`anarci/schemes.py`: IMGT, Kabat, Chothia, Martin and AHo), and
+`crates/seqforge-bio/data/anarci/germlines.json` holds the IMGT-gapped germline V and J
+tables ANARCI aligns to, exported from it by `tools/anarci_export.py`.
+
+  Dunbar, J., Deane, C.M. ANARCI: antigen receptor numbering and receptor
+  classification. Bioinformatics 32(2): 298-300 (2016).
+  https://github.com/oxpig/ANARCI
+
+ANARCI is distributed under the BSD 3-Clause licence:
+
+Copyright 2019 Charlotte Deane, James Dunbar, Alexsandr Kovaltsuk, Claire Marks
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+The germline sequences originate from IMGT, the international ImMunoGeneTics information
+system (https://www.imgt.org).

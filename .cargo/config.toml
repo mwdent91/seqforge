@@ -1,0 +1,5 @@
+# clap builds the whole verb tree (every ViewerRequest variant) in one very large
+# frame; the 2 MiB default test-thread stack overflowed in debug builds once the
+# verb surface grew. Give test threads the room the CLI itself runs with.
+[env]
+RUST_MIN_STACK = "16777216"

@@ -50,6 +50,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: PrimersCmd,
     },
+    /// Open the SeqForge GUI in a new window, optionally with files. Returns as
+    /// soon as it has started.
+    Gui {
+        /// Sequence files to open in the new window.
+        files: Vec<PathBuf>,
+    },
     /// Melting temperature + GC of an oligo. Addresses no document.
     Tm {
         /// The oligo sequence, 5'→3'.
@@ -72,11 +78,33 @@ enum PrimersCmd {
     },
 }
 
+/// Stack for the thread that runs the CLI. clap's derive builds the whole verb
+/// tree (every `ViewerRequest` variant, each flattening a `Target`) in one very
+/// large frame, and the OS main thread is only 1 MiB on Windows — the debug
+/// build overflowed it on `--help` once the verb surface grew. The surface only
+/// grows from here (GUI/CLI parity), so run on a thread with generous room
+/// instead of chasing the limit one variant at a time.
+const CLI_STACK_BYTES: usize = 16 * 1024 * 1024;
+
 fn main() -> anyhow::Result<()> {
+    let worker = std::thread::Builder::new()
+        .name("seqforge-cli".into())
+        .stack_size(CLI_STACK_BYTES)
+        .spawn(run)?;
+    match worker.join() {
+        Ok(result) => result,
+        // Re-raise a panic on the main thread so its message and exit code are
+        // exactly what they were when `run` was called directly.
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
         // Sugar: build the request the flattened surface would have built.
         Cmd::Tm { oligo } => seqforge_cli::run_tm(&oligo),
+        Cmd::Gui { files } => seqforge_cli::run_gui(&files),
         Cmd::Primers { cmd } => seqforge_cli::dispatch_cmd(match cmd {
             PrimersCmd::List { input } => ViewerRequest::ListPrimers {
                 target: Target::path(input),

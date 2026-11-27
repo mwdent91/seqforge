@@ -1,0 +1,52 @@
+key,name,color,color_light,translates
+CDS,CDS,#48C9B0,#2EA48F,true
+gene,Gene,#6495ED,#3B7BD8,false
+source,Source,#95A5A6,#7F8C8D,false
+misc_feature,Misc feature,#BDC3C7,#A5ACAF,false
+promoter,Promoter,#F1C40F,#D4A60A,false
+terminator,Terminator,#E74C3C,#C0392B,false
+rep_origin,Origin,#9B59B6,#7A3F94,false
+enhancer,Enhancer,#E67E22,#C0651A,false
+polyA_signal,PolyA signal,#FF8FA3,#D9627A,false
+RBS,RBS,#58D68D,#2E9E5B,false
+intron,Intron,#7F8FA6,#5C6B80,false
+LTR,LTR,#AF7AC5,#8E5AA8,false
+protein_bind,Protein binding,#5DADE2,#2F86BD,false
+primer_bind,Primer site,#F39C9C,#D06666,false
+misc_recomb,Recombination site,#FF6EB4,#D13F8C,false
+sig_peptide,Signal peptide,#A9DFBF,#6FB58A,false
+repeat_region,Repeat region,#B2BABB,#8A9496,false
+oriT,Origin of transfer,#BB8FCE,#9A6BB0,false
+ncRNA,ncRNA,#F0B27A,#CC8A4D,false
+domain,Domain,#5DADE2,#2F86BD,false
+region,Region,#85C1E9,#4F9CC8,false
+motif,Motif,#F5B041,#CC8A1F,false
+repeat,Repeat,#B2BABB,#8A9496,false
+zinc_finger,Zinc finger,#76D7C4,#40A896,false
+dna_binding,DNA binding,#7FB3D5,#4A86AE,false
+coiled_coil,Coiled coil,#C39BD3,#9A6CB0,false
+compositional_bias,Compositional bias,#D7DBDD,#A9AEB1,false
+transmembrane,Transmembrane,#F1948A,#CC5F54,false
+intramembrane,Intramembrane,#F5B7B1,#D18680,false
+topo_domain,Topological domain,#AED6F1,#7BA8C8,false
+signal,Signal,#A9DFBF,#6FB58A,false
+transit_peptide,Transit peptide,#82E0AA,#4BB578,false
+propeptide,Propeptide,#D5F5E3,#9ACDB0,false
+chain,Chain,#7DCEA0,#4AA06F,false
+peptide,Peptide,#58D68D,#2E9E5B,false
+protein,Protein,#48C9B0,#2EA48F,false
+active_site,Active site,#EC7063,#C0392B,false
+binding_site,Binding site,#F0B27A,#CC8A4D,false
+site,Site,#F7DC6F,#C9A92B,false
+mod_res,Modified residue,#BB8FCE,#9A6BB0,false
+carbohyd,Glycosylation,#E59866,#BF7240,false
+lipid,Lipidation,#DC7633,#B35418,false
+disulfide,Disulfide bond,#F4D03F,#C7A511,false
+bond,Bond,#F9E79F,#C9B867,false
+cross_link,Cross-link,#E8DAEF,#B9A6C5,false
+init_met,Initiator methionine,#ABB2B9,#808890,false
+variant,Natural variant,#FF8FA3,#D9627A,false
+mutagen,Mutagenesis,#FF6EB4,#D13F8C,false
+helix,Helix,#E74C3C,#C0392B,false
+strand,Beta strand,#F1C40F,#D4A60A,false
+turn,Turn,#3498DB,#2275AD,false

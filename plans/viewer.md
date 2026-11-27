@@ -665,7 +665,7 @@ gives cut-sites the bidirectional selection primers/features already had.
 - [x] **Hover highlights the recognition site.** Hovering an enzyme label (already
   the `hovered_cut_site` trigger for the staple reveal) also washes its
   `recognition_start..recognition_end` on **both** strands in the neutral
-  `ui.hover_wash` grey — the enzyme half of the shared `BlockCtx::hover_footprint`
+  `ui.hover_wash` gray — the enzyme half of the shared `BlockCtx::hover_footprint`
   path (the primer half is single-stranded; see [`primers.md`](primers.md)
   "Rendering"). Directly disambiguates a crowded MCS: point at one name, its exact
   site lights up. Ephemeral, paint-time only.

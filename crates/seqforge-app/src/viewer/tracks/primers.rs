@@ -75,7 +75,7 @@ impl Track for PrimerReverseTrack {
     }
 }
 
-/// Strip a strand colour's alpha so an arrow reads solid over the strand wash.
+/// Strip a strand color's alpha so an arrow reads solid over the strand wash.
 fn opaque(c: Color32) -> Color32 {
     Color32::from_rgb(c.r(), c.g(), c.b())
 }
@@ -162,7 +162,7 @@ fn paint_band(
         }
 
         // Body: an outline only (no fill) aligned to the annealed footprint
-        // (SnapGene / Benchling idiom) — the strand-coloured stroke + arrowhead
+        // (SnapGene / Benchling idiom) — the strand-colored stroke + arrowhead
         // carry identity; the primer's own bases fill the interior. A selected
         // oligo gets a brighter, heavier outline.
         let body_stroke = if is_selected {
@@ -178,8 +178,8 @@ fn paint_band(
 
         // Annealed bases (Phase 1.1 decomposition): the oligo base at each
         // template column, column-aligned to the sequence row it abuts. Matched
-        // bases share **one** neutral colour so the primer reads as a distinct
-        // block (not the multi-colour base palette of the sequence below); a
+        // bases share **one** neutral color so the primer reads as a distinct
+        // block (not the multi-color base palette of the sequence below); a
         // **mismatch** pops in the amber accent + cell (the `Drifted` cue).
         // Reverse orientation/tail were resolved in `decompose_primer`, so this
         // loop is strand-agnostic.

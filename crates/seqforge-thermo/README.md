@@ -12,7 +12,7 @@ never depends on it — Tm/GC are *derived* data, never stored on the model.
 
 ## Public API
 
-- `tm(oligo) -> Result<f64, TmError>` — nearest-neighbour Tm (°C) of a single
+- `tm(oligo) -> Result<f64, TmError>` — nearest-neighbor Tm (°C) of a single
   oligo (SantaLucia unified NN + Owczarzy-2008 salt), under seqfold's default
   PCR salt conditions.
 - `duplex_tm(seq1, seq2) -> Result<f64, TmError>` — heteroduplex Tm (°C) for

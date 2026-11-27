@@ -215,6 +215,9 @@ impl PrepareKind {
 pub enum JoinKind {
     Ligate,
     GoldenGate { enzyme: String },
+    /// Fragments joined on shared end homology of at least `min_overlap` bases, in bin
+    /// order (Gibson / overlap-extension).
+    Gibson { min_overlap: usize },
 }
 
 /// Intended product topology; filters the derived-topology product set.

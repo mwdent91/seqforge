@@ -16,7 +16,7 @@
 //! Workspace still owns the things the dock can't: buffer storage,
 //! view identity, and the active-view focus marker. Buffer sharing
 //! across multiple views (split-view of the same plasmid) still works
-//! via `BufferStore`'s Arc-clone behaviour.
+//! via `BufferStore`'s Arc-clone behavior.
 //!
 //! The per-view *render* cache is deliberately **not** here — it lives on
 //! `AppState` as `viewer::SeqViewCache`. Everything in this module is headless
@@ -32,8 +32,8 @@ use std::sync::{Arc, RwLock};
 use std::ops::Range;
 
 use seqforge_core::{
-    Annotations, BioOps, Buffer, BufferId, DispatchError, EditKind, History, Orient, RecipeId,
-    Selection, SeqSlice, View, ViewId, ViewKind, ViewSelection, mutations, transport,
+    AlignId, Annotations, BioOps, Buffer, BufferId, DispatchError, EditKind, History, Orient,
+    RecipeId, Selection, SeqSlice, View, ViewId, ViewKind, ViewSelection, mutations, transport,
 };
 use serde::{Deserialize, Serialize};
 
@@ -154,6 +154,24 @@ impl BufferStore {
         Some(count)
     }
 
+    /// `base` if no open document is called that, else `base 2`, `base 3`, … — the
+    /// first number not in use. Names a new unnamed document so that several of them
+    /// can be told apart.
+    pub fn unique_name(&self, base: &str) -> String {
+        let taken: std::collections::HashSet<String> = self
+            .buffers
+            .values()
+            .filter_map(|b| b.read().ok().map(|b| display_name(&b)))
+            .collect();
+        if !taken.contains(base) {
+            return base.to_string();
+        }
+        (2..)
+            .map(|n| format!("{base} {n}"))
+            .find(|c| !taken.contains(c))
+            .expect("an unused number exists")
+    }
+
     /// Look up an already-open buffer by its source path (no disk read).
     pub fn id_for_path(&self, path: &Path) -> Option<BufferId> {
         self.by_path.get(path).copied()
@@ -171,10 +189,12 @@ impl BufferStore {
             doc.source_path.clone(),
             doc.sequence,
             doc.topology,
-        );
+        )
+        .with_molecule(doc.molecule);
         // Snapshot the on-disk bytes for the external-change guard (§Phase 15).
         buffer.loaded_hash = hash_file_bytes(path);
-        let annotations = Annotations::from_parts(doc.features, doc.primers);
+        let mut annotations = Annotations::from_parts(doc.features, doc.primers);
+        annotations.look = doc.look;
 
         let id = self.alloc_id();
         self.buffers.insert(id, Arc::new(RwLock::new(buffer)));
@@ -195,14 +215,16 @@ impl BufferStore {
                 .map_err(|_| "buffer lock poisoned".to_string())?;
             buf.name = doc.name.clone();
             buf.text = doc.sequence;
+            buf.molecule = doc.molecule;
             buf.topology = doc.topology;
             buf.source_path = doc.source_path.clone();
             buf.dirty = false;
             buf.version += 1;
             buf.loaded_hash = hash_file_bytes(path);
         }
-        self.annotations
-            .insert(id, Annotations::from_parts(doc.features, doc.primers));
+        let mut annotations = Annotations::from_parts(doc.features, doc.primers);
+        annotations.look = doc.look;
+        self.annotations.insert(id, annotations);
         self.histories.remove(&id);
         Ok(())
     }
@@ -279,9 +301,74 @@ pub struct Workspace {
     #[serde(skip)]
     pub recipes: HashMap<RecipeId, seqforge_core::Recipe>,
 
+    /// Open alignment documents (`.sfaln` tabs). Session-scoped like recipes: the
+    /// tabs are not restored on relaunch; an alignment is kept by saving it.
+    #[serde(skip)]
+    pub alignments: HashMap<AlignId, OpenAlignment>,
+
+    /// The alignment tab in front, which `align-*` verbs act on when no `--id` is given.
+    #[serde(skip)]
+    pub active_alignment: Option<AlignId>,
+
+    /// How a new alignment is shown, and how a reset restores it: the user's
+    /// Settings defaults (the GUI and CLI set this from their config).
+    #[serde(skip)]
+    pub alignment_defaults: (seqforge_bio::AlnView, seqforge_bio::ConsensusOpts),
+
+    /// Where `enzymes.toml` lives, when this workspace should honour the user's
+    /// default enzyme set and saved lists. `None` (the default, and what tests and
+    /// one-shot `--in` runs use) means "no defaults": views open showing nothing.
+    /// The GUI and the CLI's config verbs set it to
+    /// [`crate::enzyme_lists::default_path`].
+    #[serde(skip)]
+    enzyme_lists_path: Option<std::path::PathBuf>,
+
+    /// The config directory the `config-*` verbs read and write (`settings.toml`,
+    /// `themes/`). `None` = those verbs report that no location is configured
+    /// (tests and one-shot `--in` runs); the GUI and the CLI set it to the user's
+    /// real directory.
+    #[serde(skip)]
+    config_dir: Option<std::path::PathBuf>,
+    /// Where the settings tables (CSV) live; falls back to `config_dir` when unset.
+    data_dir: Option<std::path::PathBuf>,
+
+    /// Where the user's own common-features entries live
+    /// (`common_features.csv`). `None` (tests, one-shot runs) means the built-in
+    /// library only, and `common-feature-add` / `-remove` report that no
+    /// location is configured. The GUI and the CLI's config verbs set it to
+    /// [`crate::common_features::default_path`].
+    #[serde(skip)]
+    common_features_path: Option<std::path::PathBuf>,
+
+    /// Where the user's own common-primers entries live (`common_primers.csv`);
+    /// `None` means the built-in library only. Set to
+    /// [`crate::common_primers::default_path`] by the GUI and the CLI.
+    #[serde(skip)]
+    common_primers_path: Option<std::path::PathBuf>,
+
+    /// Where the feature-kinds table lives (`feature_kinds.csv`). `None` (tests,
+    /// one-shot runs) means the shipped table, read-only. The GUI and the CLI's
+    /// config verbs set it to [`crate::feature_kinds::default_path`].
+    #[serde(skip)]
+    feature_kinds_path: Option<std::path::PathBuf>,
+
     next_view: u64,
     #[serde(skip)]
     next_recipe: u64,
+    #[serde(skip)]
+    next_align: u64,
+}
+
+/// An alignment document open in a tab, and where it is saved.
+#[derive(Debug, Clone)]
+pub struct OpenAlignment {
+    pub doc: seqforge_bio::AlignmentDoc,
+    /// The `.sfaln` file it was opened from or last saved to.
+    pub path: Option<PathBuf>,
+    /// Changed since it was opened or saved (view settings count).
+    pub dirty: bool,
+    /// What is selected (`align-select`). Session state: not saved with the alignment.
+    pub selection: Option<seqforge_core::AlignSelection>,
 }
 
 impl Default for Workspace {
@@ -291,8 +378,18 @@ impl Default for Workspace {
             active_view: None,
             buffers: BufferStore::new(),
             recipes: HashMap::new(),
+            alignments: HashMap::new(),
+            active_alignment: None,
+            alignment_defaults: Default::default(),
+            enzyme_lists_path: None,
+            config_dir: None,
+            data_dir: None,
+            common_features_path: None,
+            common_primers_path: None,
+            feature_kinds_path: None,
             next_view: 0,
             next_recipe: 0,
+            next_align: 0,
         }
     }
 }
@@ -324,6 +421,75 @@ impl Workspace {
         self.recipes.get_mut(&id)
     }
 
+    /// Add an alignment document (session-scoped id) and make it the active one.
+    pub fn add_alignment(
+        &mut self,
+        doc: seqforge_bio::AlignmentDoc,
+        path: Option<PathBuf>,
+    ) -> AlignId {
+        self.next_align += 1;
+        let id = AlignId(self.next_align);
+        self.alignments.insert(
+            id,
+            OpenAlignment {
+                dirty: path.is_none(),
+                doc,
+                path,
+                selection: None,
+            },
+        );
+        self.active_alignment = Some(id);
+        id
+    }
+
+    pub fn alignment(&self, id: AlignId) -> Option<&OpenAlignment> {
+        self.alignments.get(&id)
+    }
+
+    pub fn alignment_mut(&mut self, id: AlignId) -> Option<&mut OpenAlignment> {
+        self.alignments.get_mut(&id)
+    }
+
+    /// The alignment a verb means: `id` if given, else the one in front, else the only
+    /// one open.
+    pub fn resolve_alignment(&self, id: Option<AlignId>) -> Result<AlignId, DispatchError> {
+        if let Some(id) = id {
+            return if self.alignments.contains_key(&id) {
+                Ok(id)
+            } else {
+                Err(DispatchError::InvalidInput(format!(
+                    "no open alignment {}",
+                    id.0
+                )))
+            };
+        }
+        if let Some(id) = self
+            .active_alignment
+            .filter(|id| self.alignments.contains_key(id))
+        {
+            return Ok(id);
+        }
+        let mut ids: Vec<AlignId> = self.alignments.keys().copied().collect();
+        ids.sort();
+        match ids.as_slice() {
+            [only] => Ok(*only),
+            [] => Err(DispatchError::InvalidInput(
+                "no alignment is open; run `align --open` or open a .sfaln file".into(),
+            )),
+            _ => Err(DispatchError::InvalidInput(
+                "several alignments are open; say which with --id".into(),
+            )),
+        }
+    }
+
+    /// Close an alignment; returns whether it was open.
+    pub fn close_alignment(&mut self, id: AlignId) -> bool {
+        if self.active_alignment == Some(id) {
+            self.active_alignment = None;
+        }
+        self.alignments.remove(&id).is_some()
+    }
+
     pub fn active_view(&self) -> Option<&View> {
         self.active_view.and_then(|id| self.views.get(&id))
     }
@@ -336,6 +502,12 @@ impl Workspace {
     /// Read-only view-by-id accessor.
     pub fn view(&self, view_id: ViewId) -> Option<&View> {
         self.views.get(&view_id)
+    }
+
+    /// The look (a TOML patch over the app settings) the file behind `view_id` carries, if any.
+    pub fn view_look(&self, view_id: ViewId) -> Option<String> {
+        let bid = self.views.get(&view_id)?.buffer_id;
+        self.buffers.annotations(bid)?.look.clone()
     }
 
     /// Mutable view-by-id accessor.
@@ -385,9 +557,100 @@ impl Workspace {
     /// Returns the new view's id.
     pub fn add_view(&mut self, buffer_id: BufferId, kind: ViewKind) -> ViewId {
         let id = self.alloc_view_id();
-        self.views.insert(id, View::new(id, buffer_id, kind));
+        let mut view = View::new(id, buffer_id, kind);
+        if matches!(view.kind, ViewKind::TextView) {
+            self.seed_default_enzymes(&mut view);
+        }
+        self.views.insert(id, view);
         self.active_view = Some(id);
         id
+    }
+
+    /// Point this workspace at an `enzymes.toml` so new text views open with the
+    /// user's default enzyme set. `None` turns that off (the default).
+    pub fn set_enzyme_lists_path(&mut self, path: Option<std::path::PathBuf>) {
+        self.enzyme_lists_path = path;
+    }
+
+    /// Point the feature-kind verbs at the user's table (`None` = the shipped
+    /// table, read-only).
+    pub fn set_feature_kinds_path(&mut self, path: Option<std::path::PathBuf>) {
+        self.feature_kinds_path = path;
+    }
+
+    /// The configured feature-kinds table, if any.
+    pub fn feature_kinds_path(&self) -> Option<&std::path::Path> {
+        self.feature_kinds_path.as_deref()
+    }
+
+    /// Point the common-features verbs at the user's library file (`None` =
+    /// built-in entries only).
+    pub fn set_common_features_path(&mut self, path: Option<std::path::PathBuf>) {
+        self.common_features_path = path;
+    }
+
+    /// Point the common-primers verbs at the user's library file (`None` =
+    /// built-in entries only).
+    pub fn set_common_primers_path(&mut self, path: Option<std::path::PathBuf>) {
+        self.common_primers_path = path;
+    }
+
+    /// The configured user common-primers file, if any.
+    pub fn common_primers_path(&self) -> Option<&std::path::Path> {
+        self.common_primers_path.as_deref()
+    }
+
+    /// The configured user common-features file, if any.
+    pub fn common_features_path(&self) -> Option<&std::path::Path> {
+        self.common_features_path.as_deref()
+    }
+
+    /// Point the `config-*` verbs at a config directory (`None` turns them off).
+    pub fn set_config_dir(&mut self, dir: Option<std::path::PathBuf>) {
+        self.config_dir = dir;
+    }
+
+    /// Where the settings tables live (the install directory's data folder).
+    pub fn set_data_dir(&mut self, dir: Option<std::path::PathBuf>) {
+        self.data_dir = dir;
+    }
+
+    /// The folder of the settings tables: the data directory when set, else the config directory.
+    pub fn data_dir(&self) -> Option<std::path::PathBuf> {
+        self.data_dir.clone().or_else(|| self.config_dir.clone())
+    }
+
+    /// The store the `config-*` verbs operate on, if a directory is configured.
+    pub fn config_store(&self) -> Option<crate::config::ConfigStore> {
+        self.config_dir
+            .as_ref()
+            .map(|d| crate::config::ConfigStore::at(d.clone()))
+    }
+
+    /// The configured `enzymes.toml` location, if any.
+    pub fn enzyme_lists_path(&self) -> Option<&std::path::Path> {
+        self.enzyme_lists_path.as_deref()
+    }
+
+    /// Open `view` showing the user's default enzymes: a saved list is seeded
+    /// straight into `active_enzymes` (cut sites then scan lazily on first read);
+    /// a built-in preset becomes a pending query resolved against the molecule.
+    /// A missing/unreadable file or no default leaves the view empty — opening a
+    /// document must never fail over a config problem.
+    fn seed_default_enzymes(&self, view: &mut View) {
+        let Some(path) = &self.enzyme_lists_path else {
+            return;
+        };
+        match crate::enzyme_lists::EnzymeLists::load(path)
+            .ok()
+            .and_then(|l| l.default_spec())
+        {
+            Some(crate::enzyme_lists::DefaultSpec::Names(names)) => view.active_enzymes = names,
+            Some(crate::enzyme_lists::DefaultSpec::Preset(q)) => {
+                view.pending_enzyme_query = Some(q)
+            }
+            None => {}
+        }
     }
 
     /// Open `path` and attach a new View. Buffer storage dedupes by
@@ -410,6 +673,33 @@ impl Workspace {
         self.add_view(buffer_id, ViewKind::TextView)
     }
 
+    /// [`Self::new_buffer`] for a document of the given `molecule` (a protein is always
+    /// linear).
+    pub fn new_buffer_as(
+        &mut self,
+        name: String,
+        text: Vec<u8>,
+        topology: seqforge_core::Topology,
+        molecule: seqforge_core::Molecule,
+    ) -> ViewId {
+        let topology = if molecule.is_protein() {
+            seqforge_core::Topology::Linear
+        } else {
+            topology
+        };
+        let vid = self.new_buffer(name, text, topology);
+        if let Some(buf) = self
+            .views
+            .get(&vid)
+            .and_then(|v| self.buffers.get(v.buffer_id))
+        {
+            if let Ok(mut b) = buf.write() {
+                b.molecule = molecule;
+            }
+        }
+        vid
+    }
+
     /// Create a new in-memory buffer seeded with `text` **and** `ann`, and open a
     /// view onto it. The product-buffer sibling of [`Self::new_buffer`] — used by
     /// PCR (and later assembly) to materialize a derived molecule that already
@@ -425,6 +715,26 @@ impl Workspace {
             .buffers
             .new_scratch_annotated(name, text, topology, ann);
         self.add_view(buffer_id, ViewKind::TextView)
+    }
+
+    /// [`Self::new_buffer_annotated`] for a document of the given `molecule` (a protein is always
+    /// linear): what a sequence fetched from outside (Benchling) opens as.
+    pub fn new_buffer_from(
+        &mut self,
+        name: String,
+        text: Vec<u8>,
+        topology: seqforge_core::Topology,
+        molecule: seqforge_core::Molecule,
+        ann: Annotations,
+    ) -> ViewId {
+        let topology = if molecule.is_protein() { seqforge_core::Topology::Linear } else { topology };
+        let vid = self.new_buffer_annotated(name, text, topology, ann);
+        if let Some(buf) = self.views.get(&vid).and_then(|v| self.buffers.get(v.buffer_id)) {
+            if let Ok(mut b) = buf.write() {
+                b.molecule = molecule;
+            }
+        }
+        vid
     }
 
     /// Close a view by id. If the closed view held the last reference
@@ -631,6 +941,7 @@ impl Workspace {
                 ViewSelection::Text(s)
                 | ViewSelection::Feature { range: s, .. }
                 | ViewSelection::CutSite { range: s, .. }
+                | ViewSelection::CutFragment { range: s, .. }
                 | ViewSelection::PrimerPair { range: s, .. } => {
                     view.selection = ViewSelection::Text(s.clamp_to_len(len));
                 }
@@ -668,6 +979,40 @@ impl Workspace {
         })
     }
 
+    /// Replace individual bases in place — `(position, base)` pairs, all in range —
+    /// as **one undo step**. Annotations are not touched: a substitution changes
+    /// no length, so no feature or primer has anywhere to move to (this is not a
+    /// splice, and deliberately does not go through the feature-shift policy).
+    /// Undo and redo restore the bytes (and the unchanged annotations) exactly.
+    pub fn substitute_bases(
+        &mut self,
+        view_id: ViewId,
+        edits: &[(usize, u8)],
+    ) -> Result<(), DispatchError> {
+        let (Some(lo), Some(hi)) = (
+            edits.iter().map(|e| e.0).min(),
+            edits.iter().map(|e| e.0).max(),
+        ) else {
+            return Ok(());
+        };
+        self.commit_edit(view_id, |buf, ann, history| {
+            if hi >= buf.text.len() {
+                return Err(DispatchError::OutOfRange {
+                    position: hi,
+                    seq_len: buf.text.len(),
+                });
+            }
+            let old = buf.text[lo..=hi].to_vec();
+            let mut new = old.clone();
+            for &(p, b) in edits {
+                new[p - lo] = b;
+            }
+            history.record(lo, old, new.clone(), ann, EditKind::Other);
+            buf.text[lo..=hi].copy_from_slice(&new);
+            Ok(((), SelUpdate::Keep))
+        })
+    }
+
     /// Paste an annotated [`SeqSlice`] at `pos` in **one undo transaction**: the
     /// slice's bytes are spliced in (shifting existing annotations to make room),
     /// then its carried features/primers are re-homed via [`transport::place`]
@@ -685,17 +1030,40 @@ impl Workspace {
         orient: Orient,
         merge: bool,
     ) -> Result<(), DispatchError> {
+        self.paste_slice_over(view_id, pos..pos, slice, orient, merge)
+    }
+
+    /// [`Self::paste_slice`] over a range: `range` is replaced by the slice, as ONE undo unit
+    /// (an empty range is a plain paste at its start).
+    pub fn paste_slice_over(
+        &mut self,
+        view_id: ViewId,
+        range: std::ops::Range<usize>,
+        slice: &SeqSlice,
+        orient: Orient,
+        merge: bool,
+    ) -> Result<(), DispatchError> {
+        let (pos, end) = (range.start, range.end);
         self.commit_edit(view_id, |buf, ann, history| {
-            if pos > buf.text.len() {
+            // A document keeps its type: DNA does not go into a protein, nor the reverse.
+            if slice.molecule != buf.molecule {
+                return Err(DispatchError::InvalidInput(format!(
+                    "cannot paste {} into a {} document",
+                    slice.molecule.word(),
+                    buf.molecule.word()
+                )));
+            }
+            if end < pos || end > buf.text.len() {
                 return Err(DispatchError::OutOfRange {
-                    position: pos,
+                    position: end.max(pos),
                     seq_len: buf.text.len(),
                 });
             }
-            // Snapshot annotations before the splice + place; the reverse delta is
-            // a plain insertion at `pos`.
-            history.record(pos, Vec::new(), slice.bytes.clone(), ann, EditKind::Other);
-            mutations::apply_splice(buf, ann, pos..pos, &slice.bytes);
+            // Snapshot annotations before the splice + place; the reverse delta puts back what
+            // the range held.
+            let removed = buf.text[pos..end].to_vec();
+            history.record(pos, removed, slice.bytes.clone(), ann, EditKind::Other);
+            mutations::apply_splice(buf, ann, pos..end, &slice.bytes);
             let len_total = buf.text.len();
             transport::place(ann, slice, pos, orient, merge, len_total);
             let cursor = pos + slice.bytes.len();
@@ -728,7 +1096,10 @@ impl Workspace {
             }
             buf.text = new_text;
             buf.topology = new_topo;
+            // The file's own look is not part of the sequence: it survives the rewrite.
+            let look = ann.look.take();
             *ann = new_ann;
+            ann.look = look;
             Ok(((), SelUpdate::Rehome))
         })
     }
@@ -1048,6 +1419,7 @@ mod tests {
             .new_scratch("scratch".into(), Vec::new(), Topology::Linear);
         let vid = ws.add_view(bid, ViewKind::TextView);
         let slice = SeqSlice {
+            molecule: Default::default(),
             bytes: b"ATGCATGC".to_vec(),
             features: Vec::new(),
             primers: Vec::new(),

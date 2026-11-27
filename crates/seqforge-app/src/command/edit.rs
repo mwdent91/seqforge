@@ -27,10 +27,14 @@ pub(super) fn apply_submit_feature_form(
     strand: String,
     start: usize,
     end: usize,
+    color: Option<[u8; 3]>,
+    note: String,
 ) -> Result<Option<ViewerResponse>, DispatchError> {
+    // `Some("")` clears a custom color on edit; on create it's simply "none".
+    let color_arg = Some(color.map(seqforge_core::format_rgb_hex).unwrap_or_default());
     match id {
         None => {
-            edit::apply_add_feature(
+            edit::apply_add_feature_full(
                 &mut state.workspace,
                 None,
                 start,
@@ -38,13 +42,15 @@ pub(super) fn apply_submit_feature_form(
                 kind,
                 label.clone(),
                 strand,
+                color_arg,
+                Some(note),
             )?;
             super::nav::apply_dismiss_overlay(state)?;
             let shown = if label.is_empty() { "feature" } else { &label };
             state.toasts.success(format!("Added {shown}"));
         }
         Some(id) => {
-            edit::apply_update_feature(
+            edit::apply_update_feature_full(
                 &mut state.workspace,
                 None,
                 id,
@@ -53,6 +59,8 @@ pub(super) fn apply_submit_feature_form(
                 Some(strand),
                 Some(start),
                 Some(end),
+                color_arg,
+                Some(note),
             )?;
             super::nav::apply_dismiss_overlay(state)?;
         }
@@ -81,18 +89,50 @@ pub(super) fn apply_save(
     view: Option<ViewId>,
     force: bool,
 ) -> Result<Option<ViewerResponse>, DispatchError> {
+    // On a peptide's tab, Save writes the peptide.
+    if view.is_none()
+        && let Some(id) = super::peptide::focused_peptide(state)
+    {
+        return super::peptide::apply_save(state, id);
+    }
+    // On an alignment's tab, Save writes the alignment (`.sfaln`), not the sequence behind it.
+    if view.is_none()
+        && let Some(id) = super::focused_alignment(state)
+    {
+        return save_alignment(state, id);
+    }
     let vid = edit::resolve_target(&state.workspace, view)?;
     let path = state
         .workspace
         .with_buffer(vid, |_, buf, _| buf.source_path.clone())?;
     match path {
         Some(path) => {
+            if super::file::guard_fasta_save(state, vid, &path) {
+                return Ok(None);
+            }
             super::file::save_buffer(state, vid, &path, force).map(|()| Some(ViewerResponse::Ok))
         }
         None => {
-            // No path yet — route to Save-As (GUI dialog). Headless callers get
-            // a clear error rather than a silent no-op.
+            // No path yet — route to Save-As (GUI dialog).
             apply_save_as(state, view)
+        }
+    }
+}
+
+/// Save an alignment to its `.sfaln` file; one never saved asks where (the Save dialog).
+fn save_alignment(
+    state: &mut AppState,
+    id: seqforge_core::AlignId,
+) -> Result<Option<ViewerResponse>, DispatchError> {
+    let path = state.workspace.alignment(id).and_then(|a| a.path.clone());
+    match path {
+        Some(path) => seqforge_session::align::save(&mut state.workspace, Some(id), &path, "sfaln")
+            .map(Some),
+        None => {
+            state
+                .pending_commands
+                .push((AppCommand::PromptSaveAlignment { id, format: "sfaln".into() }, None));
+            Ok(None)
         }
     }
 }
@@ -101,6 +141,19 @@ pub(super) fn apply_save_as(
     state: &mut AppState,
     view: Option<ViewId>,
 ) -> Result<Option<ViewerResponse>, DispatchError> {
+    if view.is_none()
+        && let Some(id) = super::peptide::focused_peptide(state)
+    {
+        return super::peptide::apply_prompt_save(state, id);
+    }
+    if view.is_none()
+        && let Some(id) = super::focused_alignment(state)
+    {
+        state
+            .pending_commands
+            .push((AppCommand::PromptSaveAlignment { id, format: "sfaln".into() }, None));
+        return Ok(None);
+    }
     let vid = edit::resolve_target(&state.workspace, view)?;
     state
         .pending_commands
@@ -176,7 +229,7 @@ mod tests {
         pos: usize,
     ) -> Result<Option<ViewerResponse>, DispatchError> {
         let (ws, mut host) = s.session();
-        sedit::apply_paste(ws, &mut host, view, pos)
+        sedit::apply_paste(ws, &mut host, view, pos, None)
     }
     use super::*;
     use seqforge_core::{
@@ -186,6 +239,7 @@ mod tests {
     /// A bytes-only clipboard slice (no carried annotations) for paste tests.
     fn clip(bytes: &[u8]) -> SeqSlice {
         SeqSlice {
+            molecule: Default::default(),
             bytes: bytes.to_vec(),
             features: Vec::new(),
             primers: Vec::new(),
@@ -248,7 +302,7 @@ mod tests {
             assert_eq!(
                 v.selection.text_range(),
                 Some(Selection::cursor(0)),
-                "New opens with a live caret at 0 so ⌘V can arm"
+                "New opens with a live caret at 0 so a paste can arm"
             );
         }
 
@@ -356,6 +410,21 @@ mod tests {
             s.clipboard.slice.as_ref().map(|c| c.bytes()),
             Some(b"GC".as_slice())
         );
+    }
+
+    /// A document with no file (a fetched sequence, a product) saves through Save As, then
+    /// lives at that path: clean, named for the file, and the next Save needs no dialog.
+    #[test]
+    fn saving_an_unsaved_document_gives_it_its_file() {
+        let mut s = state_with(b"ATGCAA");
+        let vid = s.workspace.active_view().unwrap().id;
+        s.workspace.with_buffer_mut(vid, |_, b, _| b.dirty = true).unwrap();
+        let path = std::env::temp_dir().join(format!("sf-unsaved-{}.fasta", std::process::id()));
+        super::super::file::apply_save_document(&mut s, None, path.clone()).unwrap();
+        let (dirty, source) = s.workspace.with_buffer(vid, |_, b, _| (b.dirty, b.source_path.clone())).unwrap();
+        assert!(!dirty);
+        assert_eq!(source, Some(path.clone()));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -587,6 +656,7 @@ mod tests {
         crate::command::apply(
             AppCommand::Viewer(ViewerRequest::Paste {
                 pos: 12,
+                end: None,
                 target: Target::active(),
             }),
             &mut s,
@@ -594,6 +664,68 @@ mod tests {
         )
         .unwrap();
         assert_eq!(feature_spans(&mut s), vec![3..6, 13..16]);
+    }
+
+    #[test]
+    fn the_selection_copies_translate_and_flip_only_for_dna_with_a_selection() {
+        let mut s = state_with(b"ATGAAATAG");
+        let cmds = [AppCommand::CopySelectionAminoAcids, AppCommand::CopySelectionBottomStrand];
+        // No selection: nothing to copy.
+        for c in &cmds {
+            assert!(!crate::command::is_enabled(c, &s), "{c:?}");
+        }
+        s.workspace.active_view_mut().unwrap().selection = ViewSelection::Text(Selection::range(0, 9));
+        for c in &cmds {
+            assert!(crate::command::is_enabled(c, &s), "{c:?}");
+        }
+        // The amino acids of the selection, from its first base.
+        crate::command::apply(AppCommand::CopySelectionAminoAcids, &mut s, &LoadBio).unwrap();
+        assert_eq!(s.clipboard.plain_text(), Some("MK*"));
+        // The 3' strand is the reverse Copy of the same extent.
+        crate::command::apply(AppCommand::CopySelectionBottomStrand, &mut s, &LoadBio).unwrap();
+        let queued: Vec<String> = s.pending_commands.iter().map(|(c, _)| format!("{c:?}")).collect();
+        assert!(
+            queued.iter().any(|c| c.contains("Copy") && c.contains("reverse: true") && c.contains("end: 9")),
+            "{queued:?}"
+        );
+        let (ws, mut host) = s.session();
+        sedit::apply_copy(ws, &mut host, None, 0, 9, true).unwrap();
+        assert_eq!(s.clipboard.bytes(), Some(&b"CTATTTCAT"[..]));
+
+        // A protein has neither a translation nor another strand; its copy is its residues.
+        let mut p = AppState::default();
+        p.workspace.new_buffer_as("p".into(), b"MKTAYIAKQR".to_vec(), Topology::Linear, seqforge_core::Molecule::Protein);
+        p.workspace.active_view_mut().unwrap().selection = ViewSelection::Text(Selection::range(0, 4));
+        for c in &cmds {
+            assert!(!crate::command::is_enabled(c, &p), "{c:?}");
+        }
+        h_copy(&mut p, None, 0, 4).unwrap();
+        assert_eq!(p.clipboard.bytes(), Some(&b"MKTA"[..]));
+        // New opens its dialog whatever is open.
+        crate::command::apply(AppCommand::OpenNewDocument, &mut p, &LoadBio).unwrap();
+        assert!(p.new_doc_dialog.is_some());
+        assert!(crate::command::is_enabled(&AppCommand::OpenNewDocument, &AppState::default()));
+    }
+
+    #[test]
+    fn amino_acids_copied_from_dna_paste_into_a_new_protein_document() {
+        // Ctrl+Shift+C on a DNA selection, Ctrl+N for a protein, Ctrl+V.
+        let mut s = state_with(b"ATGAAATAG");
+        s.workspace.active_view_mut().unwrap().selection = ViewSelection::Text(Selection::range(0, 9));
+        crate::command::apply(AppCommand::CopySelectionAminoAcids, &mut s, &LoadBio).unwrap();
+        crate::command::apply(
+            AppCommand::Viewer(seqforge_core::ViewerRequest::New { circular: false, name: None, protein: true }),
+            &mut s,
+            &LoadBio,
+        )
+        .unwrap();
+        assert!(crate::command::active_is_protein(&s));
+        // What the sequence view does on the paste keystroke.
+        s.clipboard.target = seqforge_core::Molecule::Protein;
+        crate::clipboard::sync_from_os(&mut s);
+        assert!(!s.clipboard.is_empty(), "the protein document has something to paste");
+        h_paste(&mut s, None, 0).unwrap();
+        assert_eq!(text(&mut s), b"MK*");
     }
 
     #[test]
@@ -616,6 +748,7 @@ mod tests {
         assert!(!crate::command::is_enabled(
             &AppCommand::Viewer(ViewerRequest::Paste {
                 pos: 0,
+                end: None,
                 target: Target::active(),
             }),
             &s
@@ -694,9 +827,24 @@ mod tests {
         s.overlays
             .push_unique(Overlay::FeatureForm(FeatureForm::create(0, 3)));
         // id = None → create path.
-        apply_submit_feature_form(&mut s, None, "gene1".into(), "CDS".into(), "+".into(), 0, 3)
-            .unwrap();
+        apply_submit_feature_form(
+            &mut s,
+            None,
+            "gene1".into(),
+            "CDS".into(),
+            "+".into(),
+            0,
+            3,
+            None,
+            "a note".into(),
+        )
+        .unwrap();
         assert_eq!(feature_count(&mut s), 1);
+        let note = s
+            .workspace
+            .with_active_buffer(|_, _, ann| ann.iter().next().and_then(|f| f.note().map(str::to_string)))
+            .unwrap();
+        assert_eq!(note.as_deref(), Some("a note"));
         // The modal was dismissed on submit.
         assert!(s.overlays.is_empty());
     }
@@ -724,6 +872,8 @@ mod tests {
             "-".into(),
             4,
             9,
+            None,
+            String::new(),
         )
         .unwrap();
         let (label, range) = s
@@ -1799,6 +1949,7 @@ mod tests {
         });
         let paste = AppCommand::Viewer(ViewerRequest::Paste {
             pos: 0,
+            end: None,
             target: Target::active(),
         });
         let cut = AppCommand::Viewer(ViewerRequest::Cut {

@@ -12,6 +12,21 @@ cut_site       = "#9CA8B8"
 label_text     = "#FFFFFF"   # used on dark feature swatches
 label_text_alt = "#141414"   # used on light feature swatches (auto-picked via WCAG)
 ruler_text     = "#A0A0A0"
+numbering_text      = "#A0A0A0"   # antibody numbers and ticks
+numbering_framework = "#A0A0A073"   # FR1-FR4 bars and names
+numbering_cdr1      = "#E87850"
+numbering_cdr2      = "#58BE68"
+numbering_cdr3      = "#568EE8"
+numbering_constant_1 = "#568EE8"   # constant-domain bars, in turn
+numbering_constant_2 = "#58BE68"
+numbering_constant_3 = "#EAA03E"
+numbering_constant_4 = "#CC60CC"
+liability_high   = "#E06060"   # Liabilities tab, by severity
+liability_medium = "#E0A030"
+liability_low    = "#C8B850"
+liability_info   = "#8A8A8A"
+mutation_constant = "#5AA8E8"   # Mutations tab: vs the standard constant region
+mutation_germline = "#C886E0"   # ...and vs the closest germline
 mismatch       = "#EB9B28"   # amber accent for a primer's mismatched bases
 hover_wash     = "#969BA540"  # neutral wash over hovered elements
 danger         = "#B03030"     # destructive action fill
@@ -24,16 +39,6 @@ methyl_blocked = "#808080"     # methylated/blocked enzyme text
 add_bg   = "#28784B46"
 del_bg   = "#782D2B46"
 del_line = "#D65C5C"
-
-[features]
-gene       = "#6495ED"
-cds        = "#48C9B0"
-promoter   = "#F1C40F"
-terminator = "#E74C3C"
-rep        = "#9B59B6"
-source     = "#95A5A6"
-misc       = "#BDC3C7"
-other      = "#BDC3C7"
 
 [strand]
 forward = "#FFBE006E"
@@ -48,4 +53,5 @@ cursor    = "#FFFFFF"
 [translation]
 stop     = "#D24646"
 start    = "#46AF5A"
-orf_wash = "#5AAF6A1A"
+orf_forward = "#F5A62348"   # ORF wash, forward strand (5'->3'): light orange
+orf_reverse = "#46AF5A48"   # ORF wash, reverse strand (3'->5'): green

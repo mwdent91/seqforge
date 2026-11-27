@@ -253,7 +253,10 @@ impl History {
         );
         // The entry holds the pre-edit annotations; stash the current
         // (post-edit) ones into the entry so redo can restore them.
+        // The file's own look is not part of an edit: undo and redo leave it as it is.
+        let look = ann.look.take();
         std::mem::swap(ann, &mut entry.annotations);
+        ann.look = look;
         // Same swap for topology when this edit changed it.
         if let Some(tb) = entry.topology_before {
             entry.topology_before = Some(buf.topology);
@@ -280,7 +283,10 @@ impl History {
         );
         // `entry.annotations` currently holds the post-edit state (stashed by
         // undo); restore it and stash the pre-edit state back for a later undo.
+        // The file's own look is not part of an edit: undo and redo leave it as it is.
+        let look = ann.look.take();
         std::mem::swap(ann, &mut entry.annotations);
+        ann.look = look;
         if let Some(tb) = entry.topology_before {
             entry.topology_before = Some(buf.topology);
             buf.topology = tb;

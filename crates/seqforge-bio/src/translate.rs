@@ -117,6 +117,104 @@ pub fn translate(seq: &[u8], strand: Strand, codon_start: usize) -> String {
         .collect()
 }
 
+/// One codon read past the end of a CDS by [`cds_run_on`]. `mid` is the
+/// **forward-strand** 0-based position of the codon's middle base (the same
+/// anchor the viewer uses for amino-acid glyphs); `aa` is the residue, `'*'` for
+/// a stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunOnCodon {
+    pub mid: usize,
+    pub aa: char,
+}
+
+/// Translation continued past the 3' end of a CDS until the next stop codon.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunOn {
+    /// Codons beyond the CDS in reading order, including the terminating stop
+    /// when `stopped`. Empty when the CDS already ends in a stop codon.
+    pub codons: Vec<RunOnCodon>,
+    /// Whether a stop codon ended the run (vs. running off the end of a linear
+    /// molecule, or a full lap of a circular one).
+    pub stopped: bool,
+}
+
+/// Continue translating a CDS past its end until a stop codon.
+///
+/// The CDS occupies forward `[start, start + len)`, is read on `strand` from
+/// `codon_start` (GenBank 1..=3), and is assumed **non-wrapping** (spliced and
+/// origin-wrapping CDS features have no single linear frame; callers omit
+/// them). If the last whole codon of the CDS is already a stop, nothing is
+/// added. A trailing partial codon is completed with the bases that follow it.
+///
+/// On a linear molecule the run stops at the sequence end; on a circular one it
+/// crosses the origin and stops after at most one lap.
+pub fn cds_run_on(
+    seq: &[u8],
+    start: usize,
+    len: usize,
+    strand: Strand,
+    codon_start: usize,
+    circular: bool,
+) -> RunOn {
+    let l = seq.len();
+    if l < 3 || len == 0 || start + len > l {
+        return RunOn::default();
+    }
+    let offset = codon_start.clamp(1, 3) - 1;
+    if len <= offset {
+        return RunOn::default();
+    }
+    let n_full = (len - offset) / 3;
+    let reverse = matches!(strand, Strand::Reverse);
+    let end = start + len;
+
+    // Forward start of the k-th codon's three bases (may fall outside `0..l`).
+    let triple_start = |k: usize| -> isize {
+        if reverse {
+            end as isize - offset as isize - 3 * k as isize - 3
+        } else {
+            (start + offset + 3 * k) as isize
+        }
+    };
+    // Read codon `k`; `None` if it runs off a linear molecule.
+    let codon = |k: usize| -> Option<RunOnCodon> {
+        let t = triple_start(k);
+        if !circular && (t < 0 || t as usize + 3 > l) {
+            return None;
+        }
+        // One lap at most: codons from the frame start must stay distinct bases,
+        // so the run never re-reads the CDS it is continuing.
+        if circular && offset + 3 * (k + 1) > l {
+            return None;
+        }
+        let bases: Vec<u8> = (0..3)
+            .map(|i| seq[(t + i).rem_euclid(l as isize) as usize])
+            .collect();
+        let aa = translate(&bases, strand, 1).chars().next()?;
+        Some(RunOnCodon {
+            mid: (t + 1).rem_euclid(l as isize) as usize,
+            aa,
+        })
+    };
+
+    if n_full > 0 && codon(n_full - 1).is_some_and(|c| c.aa == '*') {
+        return RunOn::default();
+    }
+
+    let mut out = RunOn::default();
+    // Never read more than one lap (3 * codons <= l).
+    let mut k = n_full;
+    while let Some(c) = codon(k) {
+        out.codons.push(c);
+        if c.aa == '*' {
+            out.stopped = true;
+            break;
+        }
+        k += 1;
+    }
+    out
+}
+
 /// An open reading frame located by [`find_orfs`]. Coordinates are always on
 /// the **forward** strand (0-based, half-open) and include the stop codon, so an
 /// ORF can be annotated as a CDS feature directly. Translation is derived data
@@ -295,6 +393,77 @@ mod tests {
         assert_eq!(rev.len(), 1);
         assert_eq!((rev[0].start, rev[0].end), (0, fwd.len()));
         assert_eq!(rev[0].aa_len, 2); // M K (stop excluded)
+    }
+
+    fn run_on_aas(r: &RunOn) -> String {
+        r.codons.iter().map(|c| c.aa).collect()
+    }
+
+    #[test]
+    fn run_on_forward_reads_to_next_stop() {
+        // CDS = ATG AAA (0..6); beyond: GGG CCC TAA.
+        let seq = b"ATGAAAGGGCCCTAAGG";
+        let r = cds_run_on(seq, 0, 6, Strand::Forward, 1, false);
+        assert_eq!(run_on_aas(&r), "GP*");
+        assert!(r.stopped);
+        // Middle-base columns of GGG (6..9), CCC (9..12), TAA (12..15).
+        assert_eq!(
+            r.codons.iter().map(|c| c.mid).collect::<Vec<_>>(),
+            vec![7, 10, 13]
+        );
+    }
+
+    #[test]
+    fn run_on_is_empty_when_cds_already_ends_in_stop() {
+        let r = cds_run_on(b"ATGAAATAAGGG", 0, 9, Strand::Forward, 1, false);
+        assert!(r.codons.is_empty());
+    }
+
+    #[test]
+    fn run_on_completes_a_partial_trailing_codon() {
+        // CDS 0..7 = ATG AAA + a dangling G, which the next codon (6..9) completes.
+        let seq = b"ATGAAAGGGTAA";
+        let r = cds_run_on(seq, 0, 7, Strand::Forward, 1, false);
+        // Codon at 6..9 = GGG (G), then TAA.
+        assert_eq!(run_on_aas(&r), "G*");
+    }
+
+    #[test]
+    fn run_on_without_stop_runs_to_linear_end() {
+        let r = cds_run_on(b"ATGAAAGGGCCCGG", 0, 6, Strand::Forward, 1, false);
+        assert_eq!(run_on_aas(&r), "GP"); // trailing "GG" is a partial codon
+        assert!(!r.stopped);
+    }
+
+    #[test]
+    fn run_on_reverse_strand_extends_leftward() {
+        // Oriented (reverse-strand) reading: ATG AAA GGG CCC TAA; the forward
+        // text is its reverse complement, TTA GGG CCC TTT CAT.
+        let fwd = crate::reverse_complement(b"ATGAAAGGGCCCTAA");
+        assert_eq!(&fwd[..], b"TTAGGGCCCTTTCAT");
+        // The CDS (ATG AAA) sits at forward 9..15.
+        let r = cds_run_on(&fwd, 9, 6, Strand::Reverse, 1, false);
+        assert_eq!(run_on_aas(&r), "GP*");
+        assert!(r.stopped);
+        // GGG at forward 6..9 → mid 7; CCC at 3..6 → 4; TAA at 0..3 → 1.
+        assert_eq!(
+            r.codons.iter().map(|c| c.mid).collect::<Vec<_>>(),
+            vec![7, 4, 1]
+        );
+    }
+
+    #[test]
+    fn run_on_crosses_the_origin_on_a_circle_and_is_lap_bounded() {
+        // CDS ATG AAA at 0..6 on a 12-nt circle: next codons GGG, CCC, then the
+        // lap is exhausted (no stop) → bounded, not infinite.
+        let r = cds_run_on(b"ATGAAAGGGCCC", 0, 6, Strand::Forward, 1, true);
+        assert_eq!(run_on_aas(&r), "GP");
+        assert!(!r.stopped);
+        // A CDS near the end reads across the origin: ATG at 9..12, then AAA TAA.
+        let seq = b"AAATAAGGGATG";
+        let r = cds_run_on(seq, 9, 3, Strand::Forward, 1, true);
+        assert_eq!(run_on_aas(&r), "K*");
+        assert_eq!(r.codons[0].mid, 1); // wrapped to column 1
     }
 
     #[test]

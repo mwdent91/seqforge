@@ -14,13 +14,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use seqforge_core::{RecipeId, ViewId, ViewKind};
+use seqforge_core::{AlignId, RecipeId, ViewId, ViewKind};
 
 /// Which leaf "owns" the keyboard when no overlay is active.
 ///
 /// Sticky: set by leaf clicks and by explicit `AppCommand::FocusPane`.
 /// Not persisted across restarts — startup always begins on
-/// [`FocusScope::Terminal`] to preserve the pre-refactor behaviour
+/// [`FocusScope::Terminal`] to preserve the pre-refactor behavior
 /// where the terminal eagerly captures input.
 ///
 /// After the 2.5c follow-up flatten, `View(ViewId)` (was `Pane(PaneId)`,
@@ -35,6 +35,8 @@ pub enum FocusScope {
     /// dock). Mouse-driven like the Inspector; shares the viewer key-context so
     /// keymap resolution is unperturbed.
     Recipe(RecipeId),
+    /// An alignment tab. Mouse-driven; shares the viewer key-context.
+    Alignment(AlignId),
     #[default]
     Terminal,
     Browser,
@@ -50,6 +52,7 @@ impl FocusScope {
         match self {
             FocusScope::View(_) => KeyContext::PANE_VIEWER,
             FocusScope::Recipe(_) => KeyContext::PANE_VIEWER,
+            FocusScope::Alignment(_) => KeyContext::PANE_VIEWER,
             FocusScope::Terminal => KeyContext::PANE_TERMINAL,
             FocusScope::Browser => KeyContext::PANE_BROWSER,
             FocusScope::Inspector => KeyContext::PANE_INSPECTOR,

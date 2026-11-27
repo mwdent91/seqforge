@@ -21,13 +21,18 @@ use crate::workspace::Workspace;
 
 fn done(response: ViewerResponse) -> Result<Executed, DispatchError> {
     Ok(Executed {
+        opened_alignments: Vec::new(),
         response,
         opened: Vec::new(),
     })
 }
 
 fn done_opened(response: ViewerResponse, opened: Vec<ViewId>) -> Result<Executed, DispatchError> {
-    Ok(Executed { response, opened })
+    Ok(Executed {
+        response,
+        opened,
+        opened_alignments: Vec::new(),
+    })
 }
 
 /// Digest: query the fragment set, then open a Fragments pane.
@@ -194,9 +199,22 @@ pub fn recipe_from_flags(
                 .ok_or_else(|| bad("--method golden-gate needs --enzymes (e.g. BsaI)".into()))?;
             JoinKind::GoldenGate { enzyme }
         }
+        // `gibson` or `gibson:N` (the fewest bases two ends must share; default 20).
+        m if m == "gibson" || m.starts_with("gibson:") => {
+            let min_overlap = match m.strip_prefix("gibson:") {
+                None => 20,
+                Some(n) => n
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (8..=200).contains(n))
+                    .ok_or_else(|| bad(format!("--method {m}: the overlap must be a number from 8 to 200")))?,
+            };
+            JoinKind::Gibson { min_overlap }
+        }
         other => {
             return Err(bad(format!(
-                "unknown method {other:?} (supports: ligate, golden-gate)"
+                "unknown method {other:?} (supports: ligate, golden-gate, gibson, gibson:N)"
             )));
         }
     };

@@ -36,3 +36,13 @@ egui_extras = "0.31"
 [profile.release]
 lto = true
 codegen-units = 1
+
+# The alignment and numbering code is dynamic programming over hundreds of residues; at the
+# default dev opt-level it is ~30x slower, which makes the ANARCI comparison test minutes long.
+[profile.dev.package.seqforge-bio]
+opt-level = 2
+
+# egui-file-dialog with a file type drop-down in its save mode (vendor/egui-file-dialog; the only change is
+# in the save-mode bar and `add_file_filter_with_extension`).
+[patch.crates-io]
+egui-file-dialog = { path = "vendor/egui-file-dialog" }

@@ -70,7 +70,7 @@ pub enum SiteMethylState {
 /// Takes just the recognition span (not a full `Site`) — cut geometry and strand
 /// are irrelevant to methylation, and the three host motifs are palindromic so a
 /// single forward scan suffices. `seq` is the full template (flanking bases
-/// matter — e.g. ClaI's `GATC` overlap forms only with a specific neighbour).
+/// matter — e.g. ClaI's `GATC` overlap forms only with a specific neighbor).
 pub fn site_methyl_state(
     rec_start: usize,
     rec_end: usize,

@@ -87,7 +87,7 @@ pub fn write_products(
 }
 
 /// Replace anything awkward in a filename with `_`, collapsing runs.
-fn sanitize(name: &str) -> String {
+pub(crate) fn sanitize(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for ch in name.chars() {
         let keep = ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '+');
@@ -105,7 +105,7 @@ fn sanitize(name: &str) -> String {
     }
 }
 
-fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+pub(crate) fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     let first = dir.join(format!("{stem}.{ext}"));
     if !first.exists() {
         return first;

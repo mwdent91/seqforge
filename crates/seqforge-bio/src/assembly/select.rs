@@ -183,6 +183,7 @@ mod tests {
             .unwrap_or_default();
         Fragment {
             slice: SeqSlice {
+                molecule: Default::default(),
                 bytes: vec![b'A'; len],
                 features,
                 primers: Vec::new(),

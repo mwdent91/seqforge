@@ -5,13 +5,13 @@
 //! the GUI, the CLI, and an agent over the socket run the same code
 //! (ROADMAP decision 27).
 //!
-//! Two neighbours deliberately stay in `seqforge-app`, because they are GUI
+//! Two neighbors deliberately stay in `seqforge-app`, because they are GUI
 //! gestures rather than verbs: canvas edit *staging*, and the modal form
 //! submitters that dismiss an overlay before delegating to the verbs here.
 
 use std::ops::Range;
 
-use crate::bases::parse_bases;
+use crate::bases::{parse_bases, parse_sequence};
 use crate::host::Host;
 use crate::workspace::Workspace;
 
@@ -88,13 +88,15 @@ fn extract_region(
             }
             _ => Span::from_range(range),
         };
-        Ok(seqforge_core::transport::extract(
+        let mut slice = seqforge_core::transport::extract(
             &buf.text,
             ann,
             span,
             PartialPolicy::DropPartials,
             &buf.name,
-        ))
+        );
+        slice.molecule = buf.molecule;
+        Ok(slice)
     })?
 }
 
@@ -108,6 +110,17 @@ fn edited(len: usize) -> Result<Option<ViewerResponse>, DispatchError> {
 
 // ── Content-given edits (12b) ─────────────────────────────────────────────────
 
+/// What the document `vid` holds.
+pub fn molecule_of(ws: &Workspace, vid: ViewId) -> Result<seqforge_core::Molecule, DispatchError> {
+    let view = ws.view(vid).ok_or(DispatchError::ViewNotFound(vid))?;
+    let arc = ws
+        .buffers
+        .get(view.buffer_id)
+        .ok_or(DispatchError::ViewNotFound(vid))?;
+    let buf = arc.read().map_err(|_| DispatchError::PoisonedLock)?;
+    Ok(buf.molecule)
+}
+
 pub fn apply_insert(
     ws: &mut Workspace,
     view: Option<ViewId>,
@@ -115,7 +128,7 @@ pub fn apply_insert(
     bases: String,
 ) -> Result<Option<ViewerResponse>, DispatchError> {
     let vid = resolve_target(ws, view)?;
-    let bytes = parse_bases(&bases)?;
+    let bytes = parse_sequence(molecule_of(ws, vid)?, &bases)?;
     ws.edit(vid, EditKind::Insert, pos..pos, &bytes)?;
     edited(buffer_len(ws, vid))
 }
@@ -139,7 +152,7 @@ pub fn apply_replace(
     bases: String,
 ) -> Result<Option<ViewerResponse>, DispatchError> {
     let vid = resolve_target(ws, view)?;
-    let bytes = parse_bases(&bases)?;
+    let bytes = parse_sequence(molecule_of(ws, vid)?, &bases)?;
     ws.edit(vid, EditKind::Other, start..end, &bytes)?;
     edited(buffer_len(ws, vid))
 }
@@ -277,6 +290,7 @@ pub fn apply_copy(
     // carries the full annotated slice (features + primers) via `extract`.
     let mut slice = match oligo {
         Some(bytes) => SeqSlice {
+            molecule: Default::default(),
             bytes,
             features: Vec::new(),
             primers: Vec::new(),
@@ -319,6 +333,7 @@ pub fn apply_paste(
     host: &mut dyn Host,
     view: Option<ViewId>,
     pos: usize,
+    end: Option<usize>,
 ) -> Result<Option<ViewerResponse>, DispatchError> {
     let vid = resolve_target(ws, view)?;
     // The host's clipboard is authoritative — in the GUI that reconciles
@@ -333,7 +348,7 @@ pub fn apply_paste(
     // Bytes + carried features/primers land in one transaction; `merge=true`
     // reunites same-lineage pieces (provenance-gated — ordinary pastes don't
     // fuse). Copy/paste is always `Identity`; `Rev` is first used at ligation.
-    ws.paste_slice(vid, pos, &slice, Orient::Identity, true)?;
+    ws.paste_slice_over(vid, pos..end.unwrap_or(pos), &slice, Orient::Identity, true)?;
     edited(buffer_len(ws, vid))
 }
 
@@ -379,6 +394,19 @@ fn parse_strand(s: &str) -> Strand {
     }
 }
 
+/// Parse a `color` argument: `#RRGGBB` sets, an empty string / `none` /
+/// `default` clears (back to the kind's default color).
+fn parse_color_arg(s: &str) -> Result<Option<[u8; 3]>, DispatchError> {
+    let t = s.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("none") || t.eq_ignore_ascii_case("default") {
+        return Ok(None);
+    }
+    seqforge_core::parse_rgb_hex(t)
+        .map(Some)
+        .ok_or_else(|| DispatchError::InvalidInput(format!("invalid color {s:?}; use #RRGGBB")))
+}
+
+/// `AddFeature` with no custom color (the kind's default applies).
 pub fn apply_add_feature(
     ws: &mut Workspace,
     view: Option<ViewId>,
@@ -388,6 +416,37 @@ pub fn apply_add_feature(
     label: String,
     strand: String,
 ) -> Result<Option<ViewerResponse>, DispatchError> {
+    apply_add_feature_with_color(ws, view, start, end, kind, label, strand, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_add_feature_with_color(
+    ws: &mut Workspace,
+    view: Option<ViewId>,
+    start: usize,
+    end: usize,
+    kind: String,
+    label: String,
+    strand: String,
+    color: Option<String>,
+) -> Result<Option<ViewerResponse>, DispatchError> {
+    apply_add_feature_full(ws, view, start, end, kind, label, strand, color, None)
+}
+
+/// `AddFeature` with a color and a note.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_add_feature_full(
+    ws: &mut Workspace,
+    view: Option<ViewId>,
+    start: usize,
+    end: usize,
+    kind: String,
+    label: String,
+    strand: String,
+    color: Option<String>,
+    note: Option<String>,
+) -> Result<Option<ViewerResponse>, DispatchError> {
+    let color = color.as_deref().map(parse_color_arg).transpose()?.flatten();
     let vid = resolve_target(ws, view)?;
     let (id, len) = ws.edit_annotations(vid, |ann, buf| {
         if start >= end || end > buf.text.len() {
@@ -396,7 +455,7 @@ pub fn apply_add_feature(
                 seq_len: buf.text.len(),
             });
         }
-        let id = ann.add(Feature {
+        let mut feature = Feature {
             id: Default::default(), // reassigned by `add`
             location: Location::simple(start..end),
             raw_kind: kind,
@@ -404,7 +463,10 @@ pub fn apply_add_feature(
             strand: parse_strand(&strand),
             qualifiers: Default::default(),
             lineage: None,
-        });
+        };
+        feature.set_custom_color(color);
+        feature.set_note(note.as_deref());
+        let id = ann.add(feature);
         Ok((id, buf.text.len()))
     })?;
     Ok(Some(ViewerResponse::FeatureAdded { id, len }))
@@ -461,6 +523,41 @@ pub fn apply_update_feature(
     start: Option<usize>,
     end: Option<usize>,
 ) -> Result<Option<ViewerResponse>, DispatchError> {
+    apply_update_feature_with_color(ws, view, id, kind, label, strand, start, end, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_update_feature_with_color(
+    ws: &mut Workspace,
+    view: Option<ViewId>,
+    id: FeatureId,
+    kind: Option<String>,
+    label: Option<String>,
+    strand: Option<String>,
+    start: Option<usize>,
+    end: Option<usize>,
+    color: Option<String>,
+) -> Result<Option<ViewerResponse>, DispatchError> {
+    apply_update_feature_full(ws, view, id, kind, label, strand, start, end, color, None)
+}
+
+/// `UpdateFeature` with a color and a note (`Some("")` clears the note).
+#[allow(clippy::too_many_arguments)]
+pub fn apply_update_feature_full(
+    ws: &mut Workspace,
+    view: Option<ViewId>,
+    id: FeatureId,
+    kind: Option<String>,
+    label: Option<String>,
+    strand: Option<String>,
+    start: Option<usize>,
+    end: Option<usize>,
+    color: Option<String>,
+    note: Option<String>,
+) -> Result<Option<ViewerResponse>, DispatchError> {
+    // `Some(None)` clears the custom color; `Some(Some(c))` sets it; `None` leaves
+    // it alone. Parsed up front so a bad color fails before anything mutates.
+    let color: Option<Option<[u8; 3]>> = color.as_deref().map(parse_color_arg).transpose()?;
     let vid = resolve_target(ws, view)?;
     let len = ws.edit_annotations(vid, |ann, buf| {
         let total = buf.text.len();
@@ -511,6 +608,12 @@ pub fn apply_update_feature(
         }
         if let Some(s) = strand {
             f.strand = parse_strand(&s);
+        }
+        if let Some(c) = color {
+            f.set_custom_color(c);
+        }
+        if let Some(n) = &note {
+            f.set_note(Some(n));
         }
         Ok(total)
     })?;
@@ -755,6 +858,53 @@ pub fn apply_remove_primer(
     Ok(Some(ViewerResponse::Edited { len, changed: true }))
 }
 
+/// Remove several features (`RemoveFeatures`) as **one** undo step. Every id must
+/// exist: a stale id fails the whole request and nothing is removed.
+pub fn apply_remove_features(
+    ws: &mut Workspace,
+    view: Option<ViewId>,
+    ids: Vec<FeatureId>,
+) -> Result<Option<ViewerResponse>, DispatchError> {
+    let vid = resolve_target(ws, view)?;
+    let len = ws.edit_annotations(vid, |ann, buf| {
+        if let Some(missing) = ids.iter().find(|id| !ann.iter().any(|f| f.id == **id)) {
+            return Err(DispatchError::InvalidInput(format!(
+                "no feature with id {missing}"
+            )));
+        }
+        for id in &ids {
+            ann.remove(*id);
+        }
+        Ok(buf.text.len())
+    })?;
+    Ok(Some(ViewerResponse::Edited { len, changed: true }))
+}
+
+/// Remove several primers (`RemovePrimers`) as **one** undo step. Every id must
+/// exist: a stale id fails the whole request and nothing is removed.
+pub fn apply_remove_primers(
+    ws: &mut Workspace,
+    view: Option<ViewId>,
+    ids: Vec<PrimerId>,
+) -> Result<Option<ViewerResponse>, DispatchError> {
+    let vid = resolve_target(ws, view)?;
+    let len = ws.edit_annotations(vid, |ann, buf| {
+        if let Some(missing) = ids
+            .iter()
+            .find(|id| !ann.primers().any(|p| p.id == **id))
+        {
+            return Err(DispatchError::InvalidInput(format!(
+                "no primer with id {missing}"
+            )));
+        }
+        for id in &ids {
+            ann.remove_primer(*id);
+        }
+        Ok(buf.text.len())
+    })?;
+    Ok(Some(ViewerResponse::Edited { len, changed: true }))
+}
+
 // ── Tests ─────────────────────────────────────────────────────────────────────
 //
 // These exist to prove the layering, not to re-cover the verbs (the app crate's
@@ -780,6 +930,37 @@ mod tests {
             .new_scratch("test".into(), seq.to_vec(), Topology::Linear);
         ws.add_view(bid, ViewKind::TextView);
         ws
+    }
+
+    #[test]
+    fn bulk_remove_is_one_undo_step_and_all_or_nothing() {
+        let mut ws = ws_with(b"ACGTACGTACGTACGTACGT");
+        let mut ids = Vec::new();
+        for s in [0usize, 4, 8] {
+            apply_add_feature_full(
+                &mut ws, None, s, s + 3, "misc_feature".into(), format!("f{s}"),
+                "+".into(), None, None,
+            )
+            .unwrap();
+        }
+        let vid = ws.active_view.unwrap();
+        ws.with_buffer(vid, |_, _, ann| ids = ann.iter().map(|f| f.id).collect::<Vec<_>>())
+            .unwrap();
+        assert_eq!(ids.len(), 3);
+        // A stale id fails the whole request.
+        let mut bad = ids.clone();
+        bad.push(seqforge_core::FeatureId(9999));
+        assert!(apply_remove_features(&mut ws, None, bad).is_err());
+        let count = |ws: &mut Workspace| {
+            let mut n = 0;
+            ws.with_buffer(vid, |_, _, ann| n = ann.iter().count()).unwrap();
+            n
+        };
+        assert_eq!(count(&mut ws), 3);
+        apply_remove_features(&mut ws, None, ids).unwrap();
+        assert_eq!(count(&mut ws), 0);
+        assert!(ws.undo(vid).unwrap());
+        assert_eq!(count(&mut ws), 3, "one undo restores them all");
     }
 
     fn text(ws: &mut Workspace) -> Vec<u8> {
@@ -809,9 +990,26 @@ mod tests {
         let mut host = NullHost::default();
 
         apply_copy(&mut ws, &mut host, None, 0, 4, false).unwrap();
-        apply_paste(&mut ws, &mut host, None, 8).unwrap();
+        apply_paste(&mut ws, &mut host, None, 8, None).unwrap();
 
         assert_eq!(text(&mut ws), b"ATGCATGCATGC");
+    }
+
+    #[test]
+    fn pasting_over_a_selection_replaces_it_in_one_undo_step() {
+        let mut ws = ws_with(b"AAAACCCCGGGG");
+        let mut host = NullHost::default();
+        // Copy GGGG, then paste it over the CCCC (4..8).
+        apply_copy(&mut ws, &mut host, None, 8, 12, false).unwrap();
+        apply_paste(&mut ws, &mut host, None, 4, Some(8)).unwrap();
+        assert_eq!(text(&mut ws), b"AAAAGGGGGGGG", "the selection is replaced, not pushed aside");
+        // One undo brings the replaced bases back.
+        apply_undo(&mut ws, None).unwrap();
+        assert_eq!(text(&mut ws), b"AAAACCCCGGGG");
+        // A range past the end is refused, and an empty or absent range is a plain insert.
+        assert!(apply_paste(&mut ws, &mut host, None, 4, Some(99)).is_err());
+        apply_paste(&mut ws, &mut host, None, 4, Some(4)).unwrap();
+        assert_eq!(text(&mut ws), b"AAAAGGGGCCCCGGGG");
     }
 
     #[test]
@@ -822,7 +1020,7 @@ mod tests {
         assert_eq!(text(&mut ws), b"ATGCATGC", "copy-as-RC must not edit");
         let slice = host.clipboard_get().expect("clipboard filled");
         assert_eq!(slice.bytes(), b"GCAT", "RC of ATGC");
-        apply_paste(&mut ws, &mut host, None, 8).unwrap();
+        apply_paste(&mut ws, &mut host, None, 8, None).unwrap();
         assert_eq!(text(&mut ws), b"ATGCATGCGCAT");
     }
 
@@ -830,7 +1028,7 @@ mod tests {
     fn paste_with_an_empty_host_clipboard_is_an_error_not_a_panic() {
         let mut ws = ws_with(b"ATGC");
         let mut host = NullHost::default();
-        let err = apply_paste(&mut ws, &mut host, None, 0).unwrap_err();
+        let err = apply_paste(&mut ws, &mut host, None, 0, None).unwrap_err();
         assert!(err.to_string().contains("clipboard is empty"));
     }
 
@@ -868,6 +1066,99 @@ mod tests {
         apply_remove_feature(&mut ws, None, id).unwrap();
         let n = ws.with_active_buffer(|_, _, ann| ann.len()).unwrap();
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn a_feature_note_can_be_added_changed_and_cleared() {
+        let note_of = |ws: &mut Workspace, id| {
+            ws.with_active_buffer(|_, _, ann| ann.get(id).and_then(|f| f.note().map(str::to_string)))
+                .unwrap()
+        };
+        let mut ws = ws_with(b"ATGCATGCATGC");
+        let Some(ViewerResponse::FeatureAdded { id, .. }) = apply_add_feature_full(
+            &mut ws, None, 0, 6, "misc_feature".into(), "x".into(), "+".into(), None, Some("was R".into()),
+        )
+        .unwrap() else {
+            panic!("expected FeatureAdded")
+        };
+        assert_eq!(note_of(&mut ws, id).as_deref(), Some("was R"));
+        // Left alone when not passed, changed when passed, cleared by blank text.
+        apply_update_feature_full(&mut ws, None, id, None, Some("y".into()), None, None, None, None, None).unwrap();
+        assert_eq!(note_of(&mut ws, id).as_deref(), Some("was R"));
+        apply_update_feature_full(&mut ws, None, id, None, None, None, None, None, None, Some("was K".into())).unwrap();
+        assert_eq!(note_of(&mut ws, id).as_deref(), Some("was K"));
+        apply_update_feature_full(&mut ws, None, id, None, None, None, None, None, None, Some(String::new())).unwrap();
+        assert_eq!(note_of(&mut ws, id), None);
+    }
+
+    #[test]
+    fn feature_colour_can_be_set_changed_cleared_and_rejects_garbage() {
+        let color_of = |ws: &mut Workspace, id| {
+            ws.with_active_buffer(|_, _, ann| ann.get(id).and_then(|f| f.custom_color()))
+                .unwrap()
+        };
+        let mut ws = ws_with(b"ATGCATGCATGC");
+        // Added with a color.
+        apply_add_feature_with_color(
+            &mut ws,
+            None,
+            0,
+            6,
+            "CDS".into(),
+            "orf".into(),
+            "+".into(),
+            Some("#ff8800".into()),
+        )
+        .unwrap();
+        let id = ws
+            .with_active_buffer(|_, _, ann| ann.iter().next().map(|f| f.id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(color_of(&mut ws, id), Some([0xff, 0x88, 0x00]));
+
+        // A color-less update leaves it alone.
+        apply_update_feature(&mut ws, None, id, None, Some("x".into()), None, None, None).unwrap();
+        assert_eq!(color_of(&mut ws, id), Some([0xff, 0x88, 0x00]));
+
+        // A bad color fails without touching anything.
+        let err = apply_update_feature_with_color(
+            &mut ws,
+            None,
+            id,
+            None,
+            Some("changed".into()),
+            None,
+            None,
+            None,
+            Some("orange".into()),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DispatchError::InvalidInput(_)));
+        let label = ws
+            .with_active_buffer(|_, _, ann| ann.get(id).map(|f| f.label.clone()))
+            .unwrap();
+        assert_eq!(
+            label.as_deref(),
+            Some("x"),
+            "rejected update must not mutate"
+        );
+
+        // Recolour, then clear with an empty string (back to the kind default).
+        for (arg, want) in [("#0000ff", Some([0, 0, 255])), ("", None)] {
+            apply_update_feature_with_color(
+                &mut ws,
+                None,
+                id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(arg.into()),
+            )
+            .unwrap();
+            assert_eq!(color_of(&mut ws, id), want, "after color {arg:?}");
+        }
     }
 
     #[test]

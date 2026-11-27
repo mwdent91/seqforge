@@ -212,7 +212,9 @@ fn present_assemble(
     state: &mut AppState,
     opts: seqforge_session::AssembleOpts,
 ) -> Result<Option<ViewerResponse>, DispatchError> {
-    let Executed { response, opened } = {
+    let Executed {
+        response, opened, ..
+    } = {
         let (ws, mut host) = state.session();
         seqforge_session::assemble(ws, &mut host, opts)?
     };
@@ -536,8 +538,9 @@ fn open_dialog(state: &mut AppState, intent: RecipeDialog, mode: DialogMode) {
         DialogMode::SaveFile => {
             dialog = dialog
                 .default_file_name("recipe.json")
-                .add_file_filter(
+                .add_file_filter_with_extension(
                     "Recipe JSON",
+                    "json",
                     std::sync::Arc::new(|p: &std::path::Path| {
                         p.extension()
                             .and_then(|e| e.to_str())
@@ -560,7 +563,10 @@ fn open_dialog(state: &mut AppState, intent: RecipeDialog, mode: DialogMode) {
                 .default_file_filter("Recipe JSON");
             dialog.pick_file();
         }
-        DialogMode::PickMultiple => dialog.pick_multiple(),
+        DialogMode::PickMultiple => {
+            dialog = crate::file_filters::sequences(dialog);
+            dialog.pick_multiple();
+        }
         DialogMode::PickDirectory => dialog.pick_directory(),
     }
     snapshot_focus_for_overlay(state);

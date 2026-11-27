@@ -47,9 +47,21 @@ fn worst_group_methyl(ctx: &BlockCtx<'_>, members: impl Iterator<Item = usize>) 
 
 pub(crate) struct CutSitesTrack;
 
+/// The line the enzyme names stand on: the sequence side of the forward-primer
+/// band (just above the sequence's top pad). Names sit at or above it.
+fn label_floor_y(ctx: &BlockCtx<'_>, geom: &BlockGeom) -> f32 {
+    geom.strand_top_y - ctx.layout.seq_top_pad
+}
+
+/// Top of member `k`'s name line in `group`: the group's names stack upward from
+/// `floor - bottom_px`, the first member on top.
+fn label_top_y(floor: f32, group: &crate::viewer::track::CutGroup, k: usize, row_h: f32) -> f32 {
+    floor - group.bottom_px - (group.members.len() - k) as f32 * row_h
+}
+
 impl Track for CutSitesTrack {
     fn block_height(&self, ctx: &BlockCtx) -> f32 {
-        ctx.layout.cut_band_lines as f32 * ctx.style.cut_label_row_h
+        ctx.layout.cut_band_h
     }
 
     fn hit_rects(&self, ctx: &BlockCtx, geom: &BlockGeom, hits: &mut Vec<(Rect, Hit)>) {
@@ -58,13 +70,13 @@ impl Track for CutSitesTrack {
         // line) so each enzyme stays addressable. (`cut_sites` is empty while
         // staging, so this is inert then.)
         let style = ctx.style;
+        let ref_y = label_floor_y(ctx, geom);
         for group in &ctx.layout.cut_groups {
             let cx = geom.seq_x0 + (group.cut_pos - ctx.block_start) as f32 * style.char_width;
             for (k, &site_idx) in group.members.iter().enumerate() {
                 let site = &ctx.cut_sites[site_idx];
-                let line = group.base_line + k;
                 let label_w = site.enzyme.len() as f32 * style.label_char_w + 8.0;
-                let label_y = geom.y0 + line as f32 * style.cut_label_row_h;
+                let label_y = label_top_y(ref_y, group, k, style.cut_label_row_h);
                 hits.push((
                     Rect::from_min_size(
                         Pos2::new(cx, label_y),
@@ -83,8 +95,9 @@ impl Track for CutSitesTrack {
         let block_start = ctx.block_start;
         let block_end = ctx.block_end;
         let seq_x0 = geom.seq_x0;
-        let block_y = geom.y0;
+        let ref_y = label_floor_y(ctx, geom);
         let cut_site_color = style.cut_site_color;
+        let cut_label_color = style.cut_label_color;
         // Bottom of this block's cut-label band; resting leaders continue to the
         // top strand (not to whatever track happens to follow in the stack).
         let strand_top = geom.strand_top_y;
@@ -98,9 +111,8 @@ impl Track for CutSitesTrack {
             for (k, &site_idx) in group.members.iter().enumerate() {
                 let site = &ctx.cut_sites[site_idx];
                 let methyl = site_methyl(ctx, site_idx);
-                let color = methyl_tint_color(cut_site_color, methyl);
-                let line = group.base_line + k;
-                let label_y = block_y + line as f32 * cut_label_row_h;
+                let color = methyl_tint_color(cut_label_color, methyl);
+                let label_y = label_top_y(ref_y, group, k, cut_label_row_h);
                 painter.text(
                     Pos2::new(tcx, label_y),
                     Align2::LEFT_TOP,
@@ -110,8 +122,7 @@ impl Track for CutSitesTrack {
                 );
             }
             // One leader tick per group, from below the last name to the top strand.
-            let tick_top =
-                block_y + (group.base_line + group.members.len()) as f32 * cut_label_row_h;
+            let tick_top = ref_y - group.bottom_px;
             let tick_color = methyl_tint_color(
                 cut_site_color,
                 worst_group_methyl(ctx, group.members.iter().copied()),
@@ -130,19 +141,20 @@ impl Track for CutSitesTrack {
         };
         let site = &ctx.cut_sites[idx];
         let hover_methyl = site_methyl(ctx, idx);
-        let cut_site_color = methyl_tint_color(cut_site_color, hover_methyl);
+        // The hover overlay (cut lines + arrowheads) has its own color.
+        let cut_site_color = methyl_tint_color(style.cut_hover_color, hover_methyl);
         let top_cut = site.cut_pos;
         let bot_cut = site.bottom_cut_pos;
         // Descender starts at the hovered site's group leader (below its names),
         // so the staple connects to the same tick shown at rest.
-        let group_bottom_line = ctx
+        let group_leader_top = ctx
             .layout
             .cut_groups
             .iter()
             .find(|g| g.members.contains(&idx))
-            .map(|g| g.base_line + g.members.len());
-        let Some(bottom_line) =
-            group_bottom_line.filter(|_| top_cut >= block_start && top_cut <= block_end)
+            .map(|g| ref_y - g.bottom_px);
+        let Some(leader_top) =
+            group_leader_top.filter(|_| top_cut >= block_start && top_cut <= block_end)
         else {
             return;
         };
@@ -152,7 +164,7 @@ impl Track for CutSitesTrack {
         let top_y = geom.strand_top_y;
         let tcx = seq_x0 + (top_cut - block_start) as f32 * char_width;
         let stroke = Stroke::new(1.5, cut_site_color);
-        let line_top = block_y + bottom_line as f32 * cut_label_row_h;
+        let line_top = leader_top;
 
         // Descender from label row through the top strand.
         painter.line_segment([Pos2::new(tcx, line_top), Pos2::new(tcx, bot_y)], stroke);

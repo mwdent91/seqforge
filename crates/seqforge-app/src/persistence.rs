@@ -57,6 +57,25 @@ pub struct PersistedSession {
     /// sessions) → default (all regions visible, no files).
     #[serde(default)]
     pub workbench: WorkbenchLayout,
+    /// The folder open in the Files pane, and the sub-folders expanded in it, so the
+    /// next launch opens where this one left off.
+    #[serde(default)]
+    pub browser_root: Option<PathBuf>,
+    #[serde(default)]
+    pub browser_expanded: Vec<PathBuf>,
+    /// Folders recently open in the Files pane (File → Open Recent Location).
+    #[serde(default)]
+    pub browser_recent_folders: Vec<PathBuf>,
+    /// Extensions left off the Files pane's names.
+    #[serde(default)]
+    pub browser_hide_extensions: bool,
+    /// How the Files pane orders its files, and whether it groups them by type.
+    #[serde(default)]
+    pub browser_sort: crate::browser::SortBy,
+    #[serde(default)]
+    pub browser_sort_descending: bool,
+    #[serde(default)]
+    pub browser_group_by_type: bool,
     /// Per-file UI state keyed by source path. Restored when the
     /// file's View is created during load.
     #[serde(default)]
@@ -129,6 +148,7 @@ impl Default for WorkbenchLayout {
 pub fn capture_workbench(
     dock: &DockState<Tab>,
     workspace: &Workspace,
+    peptides: &crate::peptide_tab::Peptides,
     show_files: bool,
     show_terminal: bool,
     show_inspector: bool,
@@ -142,6 +162,21 @@ pub fn capture_workbench(
     for i in 0..tree.len() {
         if let Node::Leaf { tabs, .. } = &tree[NodeIndex(i)] {
             for tab in tabs {
+                // A saved alignment reopens from its `.sfaln` file (one never saved is not
+                // reopenable, like a scratch buffer).
+                // A peptide saved to a `.sfpep` reopens from it (an unsaved one is not reopenable).
+                if let Tab::Peptide(id) = tab {
+                    if let Some(p) = peptides.get(*id).and_then(|d| d.path.clone()) {
+                        open_paths.push(p);
+                    }
+                    continue;
+                }
+                if let Tab::Alignment(id) = tab {
+                    if let Some(p) = workspace.alignment(*id).and_then(|a| a.path.clone()) {
+                        open_paths.push(p);
+                    }
+                    continue;
+                }
                 if let Tab::View(vid) = tab {
                     let path = workspace
                         .view(*vid)
@@ -215,11 +250,59 @@ mod tests {
         assert_eq!(back.active, 1);
     }
 
+    /// A saved alignment's tab is remembered by its `.sfaln` path; one never saved is not.
+    #[test]
+    fn saved_alignment_tabs_are_part_of_the_workbench() {
+        use seqforge_bio::{AlignKind, AlignParams, AlignmentDoc};
+        let mut ws = Workspace::default();
+        let doc = |n: &str| {
+            let al = seqforge_bio::Alignment {
+                names: vec![n.into()],
+                rows: vec![b"ACGT".to_vec()],
+                spans: vec![(0, 4)],
+            };
+            AlignmentDoc::from_alignment(n, &al, AlignKind::Msa, None, AlignParams::default(), &[], &[4])
+        };
+        let saved = ws.add_alignment(doc("saved"), Some(PathBuf::from("/tmp/a.sfaln")));
+        let fresh = ws.add_alignment(doc("fresh"), None);
+        let dock = DockState::new(vec![Tab::Alignment(saved), Tab::Alignment(fresh)]);
+        let wb = capture_workbench(&dock, &ws, &crate::peptide_tab::Peptides::default(), true, true, true, true);
+        assert_eq!(wb.open_paths, vec![PathBuf::from("/tmp/a.sfaln")]);
+    }
+
+    /// A peptide saved to a `.sfpep` is remembered by its path; one never saved is not.
+    #[test]
+    fn saved_peptide_tabs_are_part_of_the_workbench() {
+        let ws = Workspace::default();
+        let mut ps = crate::peptide_tab::Peptides::default();
+        let saved = ps.add("saved".into(), Some(PathBuf::from("/tmp/a.sfpep")), Default::default());
+        let fresh = ps.new_untitled(None);
+        let dock = DockState::new(vec![Tab::Peptide(saved), Tab::Peptide(fresh)]);
+        let wb = capture_workbench(&dock, &ws, &ps, true, true, true, true);
+        assert_eq!(wb.open_paths, vec![PathBuf::from("/tmp/a.sfpep")]);
+    }
+
     /// Older sessions have no `workbench` key (or missing region bools) — they
     /// must default to *visible*, not hidden, so a panel never silently vanishes.
     #[test]
     fn missing_workbench_defaults_to_all_regions_visible() {
         let session: PersistedSession = serde_json::from_str("{}").unwrap();
+        assert!(
+            session.browser_root.is_none(),
+            "older sessions have no folder"
+        );
+        let with = PersistedSession {
+            browser_root: Some(PathBuf::from("C:/data")),
+            browser_expanded: vec![PathBuf::from("C:/data/reads")],
+            ..PersistedSession::default()
+        };
+        let back: PersistedSession =
+            serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        assert_eq!(
+            back.browser_root.as_deref(),
+            Some(std::path::Path::new("C:/data"))
+        );
+        assert_eq!(back.browser_expanded, with.browser_expanded);
         assert!(session.workbench.show_files);
         assert!(session.workbench.show_terminal);
         assert!(session.workbench.show_inspector);

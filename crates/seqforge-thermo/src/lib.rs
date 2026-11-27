@@ -8,7 +8,7 @@
 //!
 //! ## Thin API
 //!
-//! - [`tm`] / [`duplex_tm`] — nearest-neighbour melting temperature (°C).
+//! - [`tm`] / [`duplex_tm`] — nearest-neighbor melting temperature (°C).
 //! - [`gc`] — GC content as a percentage.
 //! - [`hairpin_dg`] / [`self_dimer_dg`] — self-structure ΔG (kcal/mol) via
 //!   vendored MFE folding (Phase 1.2).
@@ -41,7 +41,7 @@ pub const DEFAULT_FOLD_TEMP_C: f64 = 37.0;
 /// cannot fold).
 const SELF_DIMER_LINKER: &str = "AAAAA";
 
-/// Melting temperature (°C) of a single oligo, by the nearest-neighbour model
+/// Melting temperature (°C) of a single oligo, by the nearest-neighbor model
 /// (SantaLucia unified NN parameters + Owczarzy-2008 salt correction).
 ///
 /// This is the single-strand entry point: the oligo is hybridised against its

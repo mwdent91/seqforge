@@ -1,0 +1,159 @@
+name,parent,formula,note,genscript
+Aib,A,C4H9NO2,alpha-aminoisobutyric acid,Aib
+aMeLeu,L,C7H15NO2,alpha-methyl-leucine,alpha-Me-Leu
+aMePhe,F,C10H13NO2,alpha-methyl-phenylalanine,alpha-Me-Phe
+aMeLys,K,C7H16N2O2,alpha-methyl-lysine,alpha-Me-Lys
+Nle,L,C6H13NO2,norleucine,NLE
+Nva,V,C5H11NO2,norvaline,NVA
+Abu,A,C4H9NO2,2-aminobutyric acid,ABU
+Tle,V,C6H13NO2,tert-leucine,Tle
+iVal,V,C5H11NO2,isovaline,iso-Val
+Cha,L,C9H17NO2,cyclohexylalanine,Cha
+Chg,V,C8H15NO2,cyclohexylglycine,Chg
+Cpa,A,C6H11NO2,cyclopropylalanine,Cpa
+Cpg,V,C7H13NO2,cyclopentylglycine,Cpg
+Cycpentala,A,C8H15NO2,3-cyclopentylalanine,Cycpentala
+AlaTBu,A,C7H15NO2,t-butylalanine,Ala(Tbu)
+AllylGly,G,C5H9NO2,allylglycine,Allyl-Gly
+ACBC,A,C5H9NO2,1-aminocyclobutanecarboxylic acid,ACBC
+Nal,F,C13H13NO2,2-naphthylalanine,L-2-Nal
+Nal1,F,C13H13NO2,1-naphthylalanine,L-1-Nal
+Phg,F,C8H9NO2,phenylglycine,Phg
+Bpa,F,C16H15NO3,4-benzoylphenylalanine,BPA
+Pal2,F,C8H10N2O2,2-pyridylalanine,L-2-Pal
+Pal3,F,C8H10N2O2,3-pyridylalanine,L-3-Pal
+Pal4,F,C8H10N2O2,4-pyridylalanine,L-4-Pal
+pFPhe,F,C9H10FNO2,4-fluorophenylalanine,L-4-F-Phe
+oFPhe,F,C9H10FNO2,2-fluorophenylalanine,L-2-F-Phe
+oClPhe,F,C9H10ClNO2,2-chlorophenylalanine,L-2-Cl-Phe
+pClPhe,F,C9H10ClNO2,4-chlorophenylalanine,L-4-CL-Phe
+Cl2Phe,F,C9H9Cl2NO2,"3,4-dichlorophenylalanine","L-3,4-DiCl-Phe"
+CF3Phe,F,C10H10F3NO2,3-trifluoromethylphenylalanine,L-3-CF3-Phe
+pIPhe,F,C9H10INO2,4-iodophenylalanine,L-4-I-Phe
+mOHPhe,F,C9H11NO3,3-hydroxyphenylalanine,L-3-OH-Phe
+F5Phe,F,C9H6F5NO2,pentafluorophenylalanine,Phe(F5)
+oNO2Phe,F,C9H10N2O4,2-nitrophenylalanine,Phe(2-NO2)
+pNO2Phe,F,C9H10N2O4,4-nitrophenylalanine,L-4-NO2-Phe
+pNH2Phe,F,C9H12N2O2,4-aminophenylalanine,Phe(4-NH2)
+PheN3,F,C9H10N4O2,4-azidophenylalanine,Phe(N3)
+HomoPhe,F,C10H13NO2,homophenylalanine,HomoPhe
+DOPA,Y,C9H11NO4,3 4-dihydroxyphenylalanine,DOPA
+Tyr3NO2,Y,C9H10N2O5,3-nitrotyrosine,Tyr(3-NO2)
+Tyr3Cl,Y,C9H10ClNO3,3-chlorotyrosine,Tyr(3-Cl)
+TyrMe,Y,C10H13NO3,O-methyltyrosine,Tyr(Me)
+pTyr,Y,C9H12NO6P,phosphotyrosine,pTYR
+pSer,S,C3H8NO6P,phosphoserine,pSER
+pThr,T,C4H10NO6P,phosphothreonine,pTHR
+SerMe,S,C4H9NO3,O-methylserine,Ser(Me)
+ThrMe,T,C5H11NO3,O-methylthreonine,Thr(Me)
+SerAc,S,C5H9NO4,O-acetylserine,Ser(Ac)
+ThrAc,T,C6H11NO4,O-acetylthreonine,Thr(Ac)
+HomoSer,S,C4H9NO3,homoserine,HomoSer
+Trp1Me,W,C12H14N2O2,1-methyltryptophan,Trp(1-Me)
+Trp2Me,W,C12H14N2O2,2-methyltryptophan,Trp(2-Me)
+Trp7Me,W,C12H14N2O2,7-methyltryptophan,Trp(7-Me)
+Trp5OH,W,C11H12N2O3,5-hydroxytryptophan,Trp(5-OH)
+His1Me,H,C7H11N3O2,1-methylhistidine,His(1-Me)
+His3Me,H,C7H11N3O2,3-methylhistidine,His(3-Me)
+Orn,K,C5H12N2O2,ornithine,ORN
+Dab,K,C4H10N2O2,"2,4-diaminobutyric acid",Dab
+Dap,K,C3H8N2O2,"2,3-diaminopropionic acid",Dap
+LysN3,K,C6H12N4O2,azidolysine,Lys(N3)
+OrnN3,K,C5H10N4O2,azidoornithine,Orn(N3)
+Pra,G,C5H7NO2,propargylglycine,Pra
+LysAc,K,C8H16N2O3,side-chain acetyllysine,Lys-Ac
+AcLys,K,C8H16N2O3,alpha-amine acetyllysine,Ac-LYS
+LysMe,K,C7H16N2O2,side-chain monomethyllysine,Lys(Me)
+LysMe2,K,C8H18N2O2,side-chain dimethyllysine,Lys(Me2)
+LysMe3,K,C9H20N2O2,side-chain trimethyllysine,Lys(Me3)
+LysAlloc,K,C10H18N2O4,Alloc-protected lysine,Lys(Alloc)
+EpsLys,K,C6H14N2O2,lysine joined through its side chain,EPSILON-LYS
+ArgMe,R,C7H16N4O2,side-chain monomethylarginine,Arg(Me)
+SDMA,R,C8H18N4O2,symmetric dimethylarginine,SDMA
+ADMA,R,C8H18N4O2,asymmetric dimethylarginine,ADMA
+HomoArg,R,C7H16N4O2,homoarginine,HomoArg
+Cit,Q,C6H13N3O3,citrulline,CIT
+HomoCit,Q,C7H15N3O3,homocitrulline,HomoCit
+Hyp,P,C5H9NO3,4-hydroxyproline,HYP
+HomoPro,P,C6H11NO2,homoproline,HomoPro
+Pip,P,C6H11NO2,pipecolic acid,Pip
+Oic,P,C9H15NO2,octahydroindole-2-carboxylic acid,Oic
+Tic,F,C10H11NO2,"1,2,3,4-tetrahydroisoquinoline-3-carboxylic acid",Tic
+IsoNip,P,C6H11NO2,isonipecotic acid,Isonipecotic Acid
+pGlu,,C5H7NO3,pyroglutamic acid,pGLU
+HomoLeu,L,C7H15NO2,homoleucine,HomoLeu
+BetaHomoLeu,L,C7H15NO2,beta-homoleucine,Beta-HomoLeu
+Pen,C,C5H11NO2S,penicillamine,PEN
+Hcy,C,C4H9NO2S,homocysteine,HomoCys
+CysAcm,C,C6H12N2O3S,S-acetamidomethylcysteine,Cys(Acm)
+CysCam,C,C5H10N2O3S,S-carbamidomethylcysteine,Cys(Cam)
+CysSO3,C,C3H7NO5S,cysteic acid,Cys(SO3)
+CysStBu,C,C7H15NO2S2,S-tert-butylthiocysteine,Cys(Stbu)
+CysTBu,C,C7H15NO2S,S-tert-butylcysteine,Cys(tBu)
+MetO,M,C5H11NO3S,methionine sulfoxide,Met(O)
+MetO2,M,C5H11NO4S,methionine sulfone,Met(O)2
+SeMet,M,C5H11NO2Se,selenomethionine,Se-Met
+AspOMe,D,C5H9NO4,aspartic acid methyl ester,Asp(OMe)
+GluOMe,E,C6H11NO4,glutamic acid methyl ester,Glu(OMe)
+AspOAll,D,C7H11NO4,aspartic acid allyl ester,Asp(OAll)
+GluOAll,E,C8H13NO4,glutamic acid allyl ester,Glu(OAll)
+AspOBzl,D,C11H13NO4,aspartic acid benzyl ester,Asp(Obzl)
+GluOBzl,E,C12H15NO4,glutamic acid benzyl ester,Glu(Obzl)
+BetaAsp,D,C4H7NO4,beta-aspartic acid,Beta-ASP
+gGluRes,E,C5H9NO4,gamma-glutamic acid in the chain,gamma-GLU
+GluEDANS,E,C17H21N3O6S,Glu with EDANS on its side chain,Glu(EDANS)
+Sar,G,C3H7NO2,sarcosine (N-methylglycine),NMe-Gly
+NMeAla,A,C4H9NO2,N-methylalanine,NMe-Ala
+NMeLys,K,C7H16N2O2,N-methyllysine,NMe-Lys
+NMeArg,R,C7H16N4O2,N-methylarginine,NMe-Arg
+NMeAsn,N,C5H10N2O3,N-methylasparagine,NMe-Asn
+NMeAsp,D,C5H9NO4,N-methylaspartic acid,NMe-Asp
+NMeCys,C,C4H9NO2S,N-methylcysteine,NMe-Cys
+NMeGln,Q,C6H12N2O3,N-methylglutamine,NMe-Gln
+NMeGlu,E,C6H11NO4,N-methylglutamic acid,NMe-Glu
+NMeHis,H,C7H11N3O2,N-methylhistidine,NMe-His
+NMeIle,I,C7H15NO2,N-methylisoleucine,NMe-Ile
+NMeLeu,L,C7H15NO2,N-methylleucine,NMe-Leu
+NMeMet,M,C6H13NO2S,N-methylmethionine,NMe-Met
+NMeNle,L,C7H15NO2,N-methylnorleucine,NMe-Nle
+NMePhe,F,C10H13NO2,N-methylphenylalanine,NMe-Phe
+NMeSer,S,C4H9NO3,N-methylserine,NMe-Ser
+NMeThr,T,C5H11NO3,N-methylthreonine,NMe-Thr
+NMeTrp,W,C12H14N2O2,N-methyltryptophan,NMe-Trp
+NMeTyr,Y,C10H13NO3,N-methyltyrosine,NMe-Tyr
+NMeVal,V,C6H13NO2,N-methylvaline,NMe-Val
+NMeAib,A,C5H11NO2,N-methyl-aminoisobutyric acid,NMe-Aib
+NMeAbu,A,C5H11NO2,N-methyl-2-aminobutyric acid,NMe-Abu
+NMeNva,V,C6H13NO2,N-methylnorvaline,NMe-Nva
+NMeTle,V,C7H15NO2,N-methyl-tert-leucine,NMe-Tle
+ForVal,V,C6H11NO3,N-formylvaline,For-Val
+ForGly,G,C3H5NO3,N-formylglycine,For-Gly
+ForMet,M,C6H11NO3S,N-formylmethionine,For-Met
+ForPhe,F,C10H11NO3,N-formylphenylalanine,For-Phe
+ForAla,A,C4H7NO3,N-formylalanine,For-Ala
+ForLeu,L,C7H13NO3,N-formylleucine,For-Leu
+ForNle,L,C7H13NO3,N-formylnorleucine,For-Nle
+J,,C9H10N2O4,"(S)-3-amino-3-(2-nitrophenyl)propionic acid",J
+S5,A,C8H15NO2,S5 stapling amino acid (alpha-methyl-pentenylglycine),S5
+R8,A,C11H21NO2,R8 stapling amino acid (alpha-methyl-octenylglycine),R8
+BetaAla,,C3H7NO2,beta-alanine,Beta-Ala
+GABA,,C4H9NO2,4-aminobutyric acid,GABA
+Ava,,C5H11NO2,5-aminovaleric acid,Ava
+AhxRes,,C6H13NO2,6-aminohexanoic acid,Ahx
+Ahp,,C7H15NO2,7-aminoheptanoic acid,Ahp
+Abz3,,C7H7NO2,3-aminobenzoic acid,3-Abz
+AMBZ3,,C8H9NO2,3-aminomethylbenzoic acid,3-AMBZ
+AMBZ4,,C8H9NO2,4-aminomethylbenzoic acid,4-AMBZ
+APAC4,,C8H9NO2,4-aminophenylacetic acid,4-APAC
+AMPAA,,C9H11NO2,4-aminomethylphenylacetic acid,AMPAA
+ACC,,C11H9NO4,7-aminocoumarin-4-acetic acid,ACC
+PEG1,,C4H9NO3,NH2-(PEG)1-CH2COOH,PEG1
+PEG1p,,C5H11NO3,NH2-(PEG)1-CH2CH2COOH,PEG1-propionic acid
+PEG2r,,C6H13NO4,NH2-(PEG)2-CH2COOH,PEG2
+PEG3r,,C9H19NO5,NH2-(PEG)3-CH2CH2COOH,PEG3
+PEG4r,,C11H23NO6,NH2-(PEG)4-CH2CH2COOH,PEG4
+PEG5r,,C13H27NO7,NH2-(PEG)5-CH2CH2COOH,PEG5
+PEG6r,,C15H31NO8,NH2-(PEG)6-CH2CH2COOH,PEG6
+PEG8r,,C19H39NO10,NH2-(PEG)8-CH2CH2COOH,PEG8
+PEG11r,,C24H49NO13,NH2-(PEG)11-CH2COOH,PEG11
+PEG12r,,C27H55NO14,NH2-(PEG)12-CH2CH2COOH,PEG12

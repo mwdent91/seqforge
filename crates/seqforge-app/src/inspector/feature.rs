@@ -4,7 +4,7 @@
 //! `begin_feature_edit`) constructs them by struct literal; the methods and free
 //! functions stay private to this module.
 
-use seqforge_core::{FeatureId, FeatureKind, Span, Strand, Target, ViewerRequest};
+use seqforge_core::{FeatureId, Span, Strand, Target, ViewerRequest};
 
 use super::InspectorState;
 use super::row::{
@@ -12,7 +12,6 @@ use super::row::{
 };
 use crate::command::{AppCommand, PendingCommand};
 use crate::config::Theme;
-use crate::overlay::FEATURE_KINDS;
 
 /// Owned per-frame projection of a feature (avoids holding an annotations borrow).
 #[derive(Clone)]
@@ -24,6 +23,10 @@ pub(super) struct FeatureRow {
     /// bounding span for a spliced `Join` — see `Feature::selection_span`).
     pub(super) span: Span,
     pub(super) strand: Strand,
+    /// Custom color (RGB); `None` = the kind's default.
+    pub(super) color: Option<[u8; 3]>,
+    /// The feature's note (`/note`); empty when it has none.
+    pub(super) note: String,
 }
 
 /// Live draft for the Inspector's inline feature editor (Phase 1.5a / decision 15).
@@ -33,12 +36,16 @@ pub(super) struct FeatureRow {
 pub(super) struct FeatureDraft {
     pub(super) id: FeatureId,
     pub(super) label: String,
-    /// GenBank feature-type string (from [`FEATURE_KINDS`]).
+    /// GenBank feature-type string (a key from the feature-kinds table).
     pub(super) kind: String,
     /// `"+"`, `"-"`, or `"."`.
     pub(super) strand: String,
     pub(super) start: usize,
     pub(super) end: usize,
+    /// Custom color (RGB); `None` = the kind's default.
+    pub(super) color: Option<[u8; 3]>,
+    /// The note (`/note`); blank clears it on commit.
+    pub(super) note: String,
     /// Grab keyboard focus for the label field on the first edit frame.
     pub(super) needs_focus: bool,
     /// Delete is armed (two-step confirm): the Delete button became
@@ -59,6 +66,8 @@ impl FeatureDraft {
             // both endpoints are given).
             start: f.span.start,
             end: f.span.start + f.span.len,
+            color: f.color,
+            note: f.note.clone(),
             needs_focus: true,
             confirm_delete: false,
         }
@@ -88,6 +97,15 @@ impl FeatureDraft {
             strand: Some(self.strand.clone()),
             start: Some(self.start),
             end: Some(self.end),
+            // Always sent: an empty string clears a custom color back to the
+            // kind default, so un-ticking the color in the editor sticks.
+            color: Some(
+                self.color
+                    .map(seqforge_core::format_rgb_hex)
+                    .unwrap_or_default(),
+            ),
+            // Always sent, so clearing the box clears the note.
+            note: Some(self.note.clone()),
             target: Target::active(),
         }
     }
@@ -126,6 +144,9 @@ fn feature_viewer(ui: &mut egui::Ui, f: &FeatureRow, _theme: &Theme) -> bool {
             f.span.start + 1,
             f.span.start + f.span.len
         ));
+        if !f.note.is_empty() {
+            ui.label(&f.note);
+        }
         ui.horizontal(|ui| {
             if ui.small_button("Edit").clicked() {
                 edit = true;
@@ -165,12 +186,21 @@ fn feature_editor(ui: &mut egui::Ui, d: &mut FeatureDraft, theme: &Theme) -> Opt
 
                 ui.label("Kind");
                 egui::ComboBox::from_id_salt(("feature_inline_kind", d.id.0))
-                    .selected_text(&d.kind)
+                    .selected_text(theme.kinds.name(&d.kind))
                     .show_ui(ui, |ui| {
-                        for k in FEATURE_KINDS {
-                            ui.selectable_value(&mut d.kind, (*k).to_string(), *k);
+                        let f = crate::combo_filter::filter_box(ui, theme.kinds.kinds.len());
+                        for k in theme.kinds.kinds.iter().filter(|k| crate::combo_filter::matches(&f, &k.name)) {
+                            ui.selectable_value(&mut d.kind, k.key.clone(), &k.name);
                         }
                     });
+                ui.end_row();
+
+                ui.label("Color");
+                crate::feature_color_ui::picker(
+                    ui,
+                    &mut d.color,
+                    theme.feature_color_for_raw(&d.kind),
+                );
                 ui.end_row();
 
                 ui.label("Strand");
@@ -179,6 +209,11 @@ fn feature_editor(ui: &mut egui::Ui, d: &mut FeatureDraft, theme: &Theme) -> Opt
                     ui.selectable_value(&mut d.strand, "-".into(), "− rev");
                     ui.selectable_value(&mut d.strand, ".".into(), ". none");
                 });
+                ui.end_row();
+
+                ui.label("Note");
+                ui.add(egui::TextEdit::multiline(&mut d.note).desired_rows(2).desired_width(f32::INFINITY))
+                    .on_hover_text("A free-text note on the feature (saved as the GenBank /note)");
                 ui.end_row();
 
                 ui.label("Start");
@@ -279,8 +314,7 @@ impl InspectorState {
                 // row stays listed regardless). Hidden-by-kind (`source`) reads as
                 // hidden here too; un-hiding an individual row also lifts its kind
                 // rule so the click is intuitive.
-                let kind = FeatureKind::classify(&f.kind);
-                let visible = visibility.visible(kind, f.id);
+                let visible = visibility.visible(&f.kind, f.id);
                 let resp = ui
                     .horizontal(|ui| {
                         if visibility_button(ui, visible).clicked() {
@@ -289,7 +323,7 @@ impl InspectorState {
                                 v.hidden_ids.insert(f.id);
                             } else {
                                 v.hidden_ids.remove(&f.id);
-                                v.hidden_kinds.remove(&kind);
+                                v.hidden_kinds.remove(f.kind.as_str());
                             }
                             pending.push((AppCommand::SetFeatureVisibility(v), None));
                         }
@@ -346,6 +380,8 @@ mod tests {
             kind: "CDS".into(),
             span: Span::from_range(10..40),
             strand: Strand::Reverse,
+            color: None,
+            note: "was R".into(),
         }
     }
 
@@ -373,9 +409,15 @@ mod tests {
                 strand,
                 start,
                 end,
+                color,
+                note,
                 target,
             } => {
                 assert_eq!(id, FeatureId(7));
+                assert_eq!(note.as_deref(), Some("was R"));
+                // No custom color → an explicit empty string, so a previously
+                // set color is cleared rather than left behind.
+                assert_eq!(color.as_deref(), Some(""));
                 assert_eq!(kind.as_deref(), Some("CDS"));
                 assert_eq!(label.as_deref(), Some("lacZ"));
                 assert_eq!(strand.as_deref(), Some("-"));

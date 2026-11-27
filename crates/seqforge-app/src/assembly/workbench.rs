@@ -265,7 +265,8 @@ fn bin_card(
             egui::ComboBox::from_id_salt(("add_buffer", id, i))
                 .selected_text("open buffer")
                 .show_ui(ui, |ui| {
-                    for (bid, name) in open_buffers {
+                    let f = crate::combo_filter::filter_box(ui, open_buffers.len());
+                    for (bid, name) in open_buffers.iter().filter(|(_, n)| crate::combo_filter::matches(&f, n)) {
                         if ui.selectable_label(false, name).clicked() {
                             pending.push((
                                 AppCommand::EditRecipe {
@@ -897,6 +898,7 @@ fn run_footer(
         let join_label = match &recipe.join {
             seqforge_core::JoinKind::Ligate => "Ligate",
             seqforge_core::JoinKind::GoldenGate { .. } => "Golden Gate",
+            seqforge_core::JoinKind::Gibson { .. } => "Gibson",
         };
         egui::ComboBox::from_id_salt(("join_kind", id))
             .selected_text(join_label)
@@ -907,6 +909,21 @@ fn run_footer(
                         AppCommand::EditRecipe {
                             id,
                             op: RecipeOp::SetJoin(seqforge_core::JoinKind::Ligate),
+                        },
+                        None,
+                    ));
+                }
+                let is_gibson = matches!(recipe.join, seqforge_core::JoinKind::Gibson { .. });
+                if ui
+                    .selectable_label(is_gibson, "Gibson")
+                    .on_hover_text("Join fragments on shared end homology (assemble --method gibson)")
+                    .clicked()
+                    && !is_gibson
+                {
+                    pending.push((
+                        AppCommand::EditRecipe {
+                            id,
+                            op: RecipeOp::SetJoin(seqforge_core::JoinKind::Gibson { min_overlap: 20 }),
                         },
                         None,
                     ));
@@ -938,6 +955,23 @@ fn run_footer(
 
         match &recipe.join {
             seqforge_core::JoinKind::Ligate => {}
+            seqforge_core::JoinKind::Gibson { min_overlap } => {
+                ui.label("Overlap:");
+                let mut n = *min_overlap;
+                if ui
+                    .add(egui::DragValue::new(&mut n).range(8..=200).suffix(" bp"))
+                    .on_hover_text("The fewest bases two neighbouring ends must share")
+                    .changed()
+                {
+                    pending.push((
+                        AppCommand::EditRecipe {
+                            id,
+                            op: RecipeOp::SetJoin(seqforge_core::JoinKind::Gibson { min_overlap: n }),
+                        },
+                        None,
+                    ));
+                }
+            }
             seqforge_core::JoinKind::GoldenGate { enzyme } => {
                 ui.label("Enzyme:");
                 let mut enz = enzyme.clone();

@@ -167,6 +167,7 @@ mod tests {
     fn frag(op: LineageOp) -> Fragment {
         Fragment {
             slice: SeqSlice {
+                molecule: Default::default(),
                 bytes: b"ACGTACGT".to_vec(),
                 features: Vec::new(),
                 primers: Vec::new(),

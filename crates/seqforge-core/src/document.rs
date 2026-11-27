@@ -91,38 +91,6 @@ pub enum Strand {
     None,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum FeatureKind {
-    Gene,
-    Cds,
-    Promoter,
-    Terminator,
-    Rep,
-    Misc,
-    Source,
-    Other,
-}
-
-impl FeatureKind {
-    /// Classify a verbatim GenBank feature-type string into a display kind.
-    ///
-    /// The authoritative type is `Feature.raw_kind` (the exact string from
-    /// the file, e.g. `"CDS"`, `"rep_origin"`); this derives the coloring/
-    /// display variant on the fly so no information is lost on round-trip.
-    pub fn classify(raw_kind: &str) -> FeatureKind {
-        match raw_kind {
-            "gene" => FeatureKind::Gene,
-            "CDS" => FeatureKind::Cds,
-            "promoter" => FeatureKind::Promoter,
-            "terminator" => FeatureKind::Terminator,
-            "rep_origin" => FeatureKind::Rep,
-            "source" => FeatureKind::Source,
-            "misc_feature" | "misc_binding" => FeatureKind::Misc,
-            _ => FeatureKind::Other,
-        }
-    }
-}
-
 /// Session-scoped stable handle for a [`Feature`].
 ///
 /// Ids are minted by [`crate::Annotations`] (a per-instance monotonic
@@ -456,7 +424,8 @@ pub struct Feature {
     /// [`Feature::bounds`]; segment-aware code matches on [`Location`] variants.
     pub location: Location,
     /// Verbatim GenBank feature-type string (the authoritative type).
-    /// Display kind is derived via [`FeatureKind::classify`].
+    /// What the kind means (name, color, translation) is the feature-kinds
+    /// table's business (`seqforge_session::feature_kinds`).
     pub raw_kind: String,
     pub label: String,
     pub strand: Strand,
@@ -465,7 +434,86 @@ pub struct Feature {
     pub lineage: Option<Lineage>,
 }
 
+/// GenBank qualifiers SnapGene (and ApE / Benchling) use for a feature's custom
+/// color. Stored as ordinary qualifiers so the color survives a save/reload
+/// and travels to other tools. Values are `#rrggbb`.
+pub const COLOR_FWD_QUALIFIER: &str = "ApEinfo_fwdcolor";
+pub const COLOR_REV_QUALIFIER: &str = "ApEinfo_revcolor";
+
+/// Parse `#RRGGBB` (the `#` is optional, case-insensitive) into RGB bytes.
+pub fn parse_rgb_hex(s: &str) -> Option<[u8; 3]> {
+    let s = s.trim();
+    let s = s.strip_prefix('#').unwrap_or(s);
+    if s.len() != 6 || !s.is_ascii() {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+/// `#rrggbb`, lowercase — the form SnapGene writes.
+pub fn format_rgb_hex(c: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+/// The GenBank qualifier a feature's free-text note lives in (`/note`), so a note survives a save
+/// and reload and travels to other tools.
+pub const NOTE_QUALIFIER: &str = "note";
+
 impl Feature {
+    /// The feature's note (its `/note` qualifier), if it has one.
+    pub fn note(&self) -> Option<&str> {
+        self.qualifiers.get(NOTE_QUALIFIER).and_then(|v| v.as_deref()).filter(|n| !n.is_empty())
+    }
+
+    /// Set the note, or take it away with `None` or blank text.
+    pub fn set_note(&mut self, note: Option<&str>) {
+        match note.map(str::trim).filter(|n| !n.is_empty()) {
+            Some(n) => {
+                self.qualifiers.insert(NOTE_QUALIFIER.to_string(), Some(n.to_string()));
+            }
+            None => {
+                self.qualifiers.remove(NOTE_QUALIFIER);
+            }
+        }
+    }
+
+    /// This feature's custom color, if one is set. A reverse-strand feature
+    /// prefers `ApEinfo_revcolor`, everything else `ApEinfo_fwdcolor`; either one
+    /// alone is used for both strands. `None` = use the kind's default color.
+    pub fn custom_color(&self) -> Option<[u8; 3]> {
+        let get = |k: &str| {
+            self.qualifiers
+                .get(k)
+                .and_then(|v| v.as_deref())
+                .and_then(parse_rgb_hex)
+        };
+        let (first, second) = if self.strand == Strand::Reverse {
+            (COLOR_REV_QUALIFIER, COLOR_FWD_QUALIFIER)
+        } else {
+            (COLOR_FWD_QUALIFIER, COLOR_REV_QUALIFIER)
+        };
+        get(first).or_else(|| get(second))
+    }
+
+    /// Set (`Some`) or clear (`None`) the custom color. Writes both qualifiers
+    /// identically, as SnapGene does, so strand flips never change the color.
+    pub fn set_custom_color(&mut self, color: Option<[u8; 3]>) {
+        match color {
+            Some(c) => {
+                let hex = format_rgb_hex(c);
+                self.qualifiers
+                    .insert(COLOR_FWD_QUALIFIER.to_string(), Some(hex.clone()));
+                self.qualifiers
+                    .insert(COLOR_REV_QUALIFIER.to_string(), Some(hex));
+            }
+            None => {
+                self.qualifiers.remove(COLOR_FWD_QUALIFIER);
+                self.qualifiers.remove(COLOR_REV_QUALIFIER);
+            }
+        }
+    }
+
     /// Linear runs this feature occupies on a molecule of `len` — the geometry
     /// primitive for render/highlight/copy. Delegates to [`Location::pieces`].
     pub fn pieces(&self, len: usize) -> Vec<Range<usize>> {
@@ -532,9 +580,49 @@ pub struct Primer {
     pub qualifiers: BTreeMap<String, Option<String>>,
 }
 
+/// What a document's sequence is. A document is one or the other for its whole life:
+/// a protein is never edited into DNA, it is *translated* to a new document (and a
+/// protein is *reverse-translated* to a new DNA one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Molecule {
+    /// Nucleotides (DNA, or RNA written with `T`). The default.
+    #[default]
+    Dna,
+    /// Amino acids.
+    Protein,
+}
+
+impl Molecule {
+    /// Whether this is an amino-acid sequence.
+    pub fn is_protein(self) -> bool {
+        self == Molecule::Protein
+    }
+
+    /// The word used on the command line and in files.
+    pub fn word(self) -> &'static str {
+        match self {
+            Molecule::Dna => "dna",
+            Molecule::Protein => "protein",
+        }
+    }
+
+    /// Parse [`word`](Self::word) (case-insensitive; `aa` and `nucleotide` also accepted).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "dna" | "rna" | "nucleotide" | "nt" => Some(Molecule::Dna),
+            "protein" | "aa" | "peptide" => Some(Molecule::Protein),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Document {
     pub name: String,
+    /// What the sequence is (fixed for the life of the document).
+    #[serde(default)]
+    pub molecule: Molecule,
     pub sequence: Vec<u8>,
     pub topology: Topology,
     pub features: Vec<Feature>,
@@ -544,6 +632,11 @@ pub struct Document {
     #[serde(default)]
     pub primers: Vec<Primer>,
     pub source_path: Option<PathBuf>,
+    /// How this file is to look (colors, text sizes), as the TOML patch over the app's
+    /// own settings that `seqforge_session::look` reads. Only SeqForge's own file
+    /// formats hold one; `None` means "as the app is set".
+    #[serde(default)]
+    pub look: Option<String>,
 }
 
 impl Document {
@@ -731,5 +824,69 @@ mod location_tests {
             Location::simple(30..40),
         ]));
         assert_eq!(spliced.selection_span(100), Span::from_range(10..40));
+    }
+}
+
+#[cfg(test)]
+mod color_tests {
+    use super::*;
+
+    fn feat(strand: Strand) -> Feature {
+        Feature {
+            id: Default::default(),
+            location: Location::simple(0..3),
+            raw_kind: "CDS".into(),
+            label: "x".into(),
+            strand,
+            qualifiers: Default::default(),
+            lineage: None,
+        }
+    }
+
+    #[test]
+    fn hex_parse_and_format_round_trip() {
+        assert_eq!(parse_rgb_hex("#A6acB3"), Some([0xa6, 0xac, 0xb3]));
+        assert_eq!(parse_rgb_hex("ff0000"), Some([255, 0, 0]));
+        assert_eq!(parse_rgb_hex("#fff"), None);
+        assert_eq!(parse_rgb_hex("#gg0000"), None);
+        assert_eq!(format_rgb_hex([0xa6, 0xac, 0xb3]), "#a6acb3");
+    }
+
+    #[test]
+    fn set_color_writes_both_snapgene_qualifiers_and_clears_both() {
+        let mut f = feat(Strand::Forward);
+        assert_eq!(f.custom_color(), None);
+        f.set_custom_color(Some([1, 2, 3]));
+        assert_eq!(
+            f.qualifiers.get(COLOR_FWD_QUALIFIER),
+            Some(&Some("#010203".to_string()))
+        );
+        assert_eq!(
+            f.qualifiers.get(COLOR_REV_QUALIFIER),
+            Some(&Some("#010203".to_string()))
+        );
+        assert_eq!(f.custom_color(), Some([1, 2, 3]));
+        f.set_custom_color(None);
+        assert!(f.qualifiers.is_empty());
+        assert_eq!(f.custom_color(), None);
+    }
+
+    #[test]
+    fn reverse_feature_prefers_revcolor_and_either_alone_suffices() {
+        let mut f = feat(Strand::Reverse);
+        f.qualifiers
+            .insert(COLOR_FWD_QUALIFIER.into(), Some("#111111".into()));
+        f.qualifiers
+            .insert(COLOR_REV_QUALIFIER.into(), Some("#222222".into()));
+        assert_eq!(f.custom_color(), Some([0x22, 0x22, 0x22]));
+        f.strand = Strand::Forward;
+        assert_eq!(f.custom_color(), Some([0x11, 0x11, 0x11]));
+        // Only one present -> used for both strands (files from other tools).
+        f.qualifiers.remove(COLOR_FWD_QUALIFIER);
+        assert_eq!(f.custom_color(), Some([0x22, 0x22, 0x22]));
+        // Garbage is ignored, not fatal.
+        f.qualifiers
+            .insert(COLOR_REV_QUALIFIER.into(), Some("not-a-color".into()));
+        assert_eq!(f.custom_color(), None);
     }
 }

@@ -31,8 +31,9 @@ pub fn dispatch<B: seqforge_core::BioOps + ?Sized>(
             end,
             strand,
             frame,
+            through_stop,
             ..
-        } => translate(buffer, start, end, &strand, frame),
+        } => translate(buffer, start, end, &strand, frame, through_stop),
         ViewerRequest::Orfs {
             min_aa,
             stop_to_stop,
@@ -65,6 +66,7 @@ fn translate(
     end: Option<usize>,
     strand: &str,
     frame: usize,
+    through_stop: bool,
 ) -> Result<ViewerResponse, DispatchError> {
     let len = buffer.text.len();
     let start = start.unwrap_or(0);
@@ -78,7 +80,21 @@ fn translate(
         "-" | "reverse" | "Reverse" => Strand::Reverse,
         _ => Strand::Forward,
     };
-    let protein = seqforge_bio::translate(&buffer.text[start..end], strand, frame);
+    let mut protein = seqforge_bio::translate(&buffer.text[start..end], strand, frame);
+    let (mut run_on, mut run_on_stopped) = (0, false);
+    if through_stop {
+        let run = seqforge_bio::cds_run_on(
+            &buffer.text,
+            start,
+            end - start,
+            strand,
+            frame,
+            buffer.is_circular(),
+        );
+        run_on = run.codons.len();
+        run_on_stopped = run.stopped;
+        protein.extend(run.codons.iter().map(|c| c.aa));
+    }
     Ok(ViewerResponse::Translation {
         name: buffer.name.clone(),
         start,
@@ -87,6 +103,8 @@ fn translate(
         frame,
         length: protein.chars().count(),
         protein,
+        run_on,
+        run_on_stopped,
     })
 }
 
@@ -221,6 +239,7 @@ mod tests {
                 end: Some(end),
                 strand: strand.into(),
                 frame: 1,
+                through_stop: false,
                 input: None,
                 target: Target::active(),
             },
@@ -236,6 +255,44 @@ mod tests {
         assert_eq!(go(0, 30, "+"), "EIPTA*AMRK");
         assert_eq!(go(0, 30, "-"), "LSHSSRCRYL", "the minus strand differs");
         assert_ne!(go(3, 33, "+"), go(0, 30, "+"), "the range must matter");
+    }
+
+    #[test]
+    fn translate_through_stop_runs_past_the_range_to_the_next_stop() {
+        let go = |through_stop| match run(
+            "pUC19.gbk",
+            ViewerRequest::Translate {
+                start: Some(0),
+                end: Some(9),
+                strand: "+".into(),
+                frame: 1,
+                through_stop,
+                input: None,
+                target: Target::active(),
+            },
+        ) {
+            ViewerResponse::Translation {
+                protein,
+                length,
+                run_on,
+                run_on_stopped,
+                ..
+            } => (protein, length, run_on, run_on_stopped),
+            other => panic!("expected Translation, got {other:?}"),
+        };
+        let (plain, plain_len, plain_run, _) = go(false);
+        assert_eq!(plain, "EIP");
+        assert_eq!((plain_len, plain_run), (3, 0));
+
+        // pUC19's forward frame 1 reads EIPTA* — the stop follows 3 residues on.
+        let (extended, len, run_on, stopped) = go(true);
+        assert_eq!(extended, "EIPTA*");
+        assert_eq!((len, run_on), (6, 3));
+        assert!(stopped);
+        assert!(
+            extended.starts_with(&plain),
+            "the range's own residues are unchanged"
+        );
     }
 
     #[test]
@@ -255,6 +312,7 @@ mod tests {
                         end: Some(5),
                         strand: "+".into(),
                         frame: 1,
+                        through_stop: false,
                         input: None,
                         target: Target::active(),
                     },

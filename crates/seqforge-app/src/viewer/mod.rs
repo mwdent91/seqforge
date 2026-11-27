@@ -10,18 +10,22 @@
 //! (decisions 8/12/13).
 
 mod primer_anneal;
+pub(crate) mod residue;
 mod track;
 mod tracks;
+pub(crate) mod numbering;
+pub use numbering::{NumberingCache, NumberingMode};
 mod translation;
 
 use std::time::Duration;
 
-use egui::{Key, Modifiers, Rect, Sense, Stroke, Vec2};
+use egui::{Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
 use seqforge_core::{
-    Annotations, Buffer, CutSite, CutSiteKey, DeleteIntent, FeatureId, FeatureKind, MethylState,
-    Selection, Strand, Target, View, ViewId, ViewSelection, ViewerRequest, mutations::apply_splice,
+    Annotations, Buffer, CutSite, CutSiteKey, DeleteIntent, FeatureId, MethylState, Selection,
+    Span, Strand, Target, View, ViewId, ViewSelection, ViewerRequest, mutations::apply_splice,
 };
 
+#[cfg(test)]
 use crate::clipboard::filter_bases as iupac_filter;
 use crate::command::{AppCommand, PendingCommand, StagedEdit};
 use crate::config::Config;
@@ -29,7 +33,8 @@ use crate::config::Config;
 use primer_anneal::{PrimerAnnealCache, build_primer_anneal_cache};
 use track::{
     BlockCtx, FeatureContext, FootprintStrands, Hit, LayoutCache, LayoutKey, Style, TrackStack,
-    build_block_layouts, find_hit, open_edit_feature_cmd, screen_to_seq, strand_flag, y_to_block,
+    build_block_layouts, find_hit, open_edit_feature_cmd, screen_to_residue, screen_to_seq, strand_flag,
+    y_to_block,
 };
 use translation::{OrfPromote, TranslationCache, build_translation_cache, codon_extend};
 
@@ -46,7 +51,7 @@ const BLINK_MS: u64 = 500;
 /// buffer is never touched until commit, so this is the *only* in-canvas path
 /// to a mutation. Clipboard ops (cut/copy/paste), reverse-complement, undo/redo
 /// and save are **not** staged — their operands live in `AppState` or they are
-/// whole commands, so they post directly (mirroring menu/CLI behaviour).
+/// whole commands, so they post directly (mirroring menu/CLI behavior).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PendingEdit {
     /// Type bases at a cursor; `staged` accumulates the typed IUPAC text.
@@ -68,7 +73,7 @@ enum PendingEdit {
     /// `Insert` of the clipboard contents (same green-added preview); the
     /// staged bytes come from the clipboard (passed into the preview build),
     /// not from typing, so this variant carries only the position.
-    Paste { pos: usize },
+    Paste { pos: usize, end: usize },
 }
 
 impl PendingEdit {
@@ -101,8 +106,9 @@ impl PendingEdit {
                 end: *end,
                 target: Target::view(view),
             }),
-            PendingEdit::Paste { pos } => Some(ViewerRequest::Paste {
+            PendingEdit::Paste { pos, end } => Some(ViewerRequest::Paste {
                 pos: *pos,
+                end: (*end > *pos).then_some(*end),
                 target: Target::view(view),
             }),
         }
@@ -178,10 +184,12 @@ impl Preview {
                 (None, Some((start, end)))
             }
             // Paste materializes like an Insert of the clipboard bytes.
-            PendingEdit::Paste { pos } => {
+            PendingEdit::Paste { pos, end } => {
+                // The clipboard replaces the selection it is pasted over, like typing does.
                 let pos = (*pos).min(seq_len);
+                let end = (*end).min(seq_len).max(pos);
                 let bytes = clipboard.unwrap_or_default();
-                apply_splice(&mut buf, &mut ann, pos..pos, bytes);
+                apply_splice(&mut buf, &mut ann, pos..end, bytes);
                 (Some((pos, pos + bytes.len())), None)
             }
         };
@@ -319,7 +327,8 @@ fn handle_keyboard(
     let circular = buffer.is_circular();
     let vid = view.id;
     let sel = view.selection.text_range();
-    let range = sel.filter(|s| !s.is_cursor()).map(|s| s.ordered());
+    // A selection through the origin has no single range to edit (see `Selection::linear_range`).
+    let range = sel.and_then(|s| s.linear_range());
     let cursor = match sel {
         Some(s) if s.is_cursor() => Some(s.focus),
         _ => None,
@@ -445,6 +454,10 @@ fn handle_keyboard(
             target: Target::view(vid),
         }));
     }
+    // Select All (Ctrl/⌘+A) — whole sequence as one range.
+    if direct.is_none() && ui.input_mut(|i| i.consume_key(cmd, Key::A)) {
+        direct = Some(AppCommand::SelectAll);
+    }
     if let Some(c) = direct {
         *pending = None;
         post(cmds, c);
@@ -474,10 +487,30 @@ fn handle_keyboard(
             }
         }
     });
+    // The platform turns Ctrl+C, Ctrl+Shift+C and Ctrl+Alt+C alike into a copy event, so the
+    // modifiers held say which copy it is: plain copies the selection (the 5' strand of DNA,
+    // the residues of a protein), with Shift its amino acids, with Alt its 3' strand.
+    let held = ui.input(|i| i.modifiers);
     want_cut |= ui.input_mut(|i| i.consume_key(cmd, Key::X));
-    want_copy |= ui.input_mut(|i| i.consume_key(cmd, Key::C));
+    if !held.shift && !held.alt {
+        want_copy |= ui.input_mut(|i| i.consume_key(cmd, Key::C));
+    }
     want_paste |= ui.input_mut(|i| i.consume_key(cmd, Key::V));
 
+    if want_copy && (held.shift || held.alt) {
+        // The translation and the other strand are DNA things; a protein has neither.
+        if !buffer.molecule.is_protein() {
+            post(
+                cmds,
+                if held.alt {
+                    AppCommand::CopySelectionBottomStrand
+                } else {
+                    AppCommand::CopySelectionAminoAcids
+                },
+            );
+        }
+        return;
+    }
     if want_copy {
         // Read-only — leaves any in-progress stage untouched.
         if let Some((start, end)) = range {
@@ -517,10 +550,11 @@ fn handle_keyboard(
     if want_paste {
         // OS-authoritative: reconcile (prefer Event::Paste text as the plain
         // hint) then arm only if there is something to paste.
+        clipboard.target = buffer.molecule;
         crate::clipboard::sync_with_plain_hint(clipboard, paste_hint.as_deref());
-        if let Some(pos) = cursor.or(range.map(|(s, _)| s)) {
+        if let Some((pos, end)) = cursor.map(|c| (c, c)).or(range) {
             if !clipboard.is_empty() {
-                *pending = Some(PendingEdit::Paste { pos });
+                *pending = Some(PendingEdit::Paste { pos, end });
             }
         }
         return;
@@ -550,7 +584,7 @@ fn handle_keyboard(
             _ => {}
         }
     }
-    let bases = iupac_filter(&typed);
+    let bases = seqforge_session::bases::filter_sequence(buffer.molecule, &typed);
     stage_input(
         pending, &bases, backspaces, del_fwds, range, cursor, seq_len,
     );
@@ -593,7 +627,8 @@ impl Default for PrimerDisplay {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeatureVisibility {
     pub show_all: bool,
-    pub hidden_kinds: std::collections::HashSet<FeatureKind>,
+    /// Feature-kind keys (`source`, …) hidden on the map.
+    pub hidden_kinds: std::collections::HashSet<String>,
     pub hidden_ids: std::collections::HashSet<FeatureId>,
 }
 
@@ -601,16 +636,16 @@ impl Default for FeatureVisibility {
     fn default() -> Self {
         Self {
             show_all: true,
-            hidden_kinds: std::iter::once(FeatureKind::Source).collect(),
+            hidden_kinds: std::iter::once("source".to_string()).collect(),
             hidden_ids: std::collections::HashSet::new(),
         }
     }
 }
 
 impl FeatureVisibility {
-    /// Whether a feature of this `kind`/`id` is drawn on the map.
-    pub fn visible(&self, kind: FeatureKind, id: FeatureId) -> bool {
-        self.show_all && !self.hidden_kinds.contains(&kind) && !self.hidden_ids.contains(&id)
+    /// Whether a feature of this kind (`raw_kind`) and `id` is drawn on the map.
+    pub fn visible(&self, raw_kind: &str, id: FeatureId) -> bool {
+        self.show_all && !self.hidden_kinds.contains(raw_kind) && !self.hidden_ids.contains(&id)
     }
 }
 
@@ -625,22 +660,52 @@ impl FeatureVisibility {
 /// Entries are minted on demand, so a view that never paints costs nothing;
 /// [`SeqViewCache::retain_open`] drops the caches of views that have closed.
 #[derive(Debug, Default)]
-pub struct SeqViewCache(std::collections::HashMap<ViewId, SequenceView>);
+pub struct SeqViewCache {
+    views: std::collections::HashMap<ViewId, SequenceView>,
+    /// Translation toggles a freshly minted view starts with (from settings).
+    default_translation: TranslationDisplay,
+    /// The numbering a freshly minted protein view starts with (from settings).
+    default_numbering: NumberingMode,
+}
+
+impl SequenceView {
+    /// How many residues the last layout put on a line (0 before the first layout).
+    pub(crate) fn line_width(&self) -> usize {
+        self.last_line_width
+    }
+}
 
 impl SeqViewCache {
+    /// Set the translation toggles new views start with. Existing views keep
+    /// their own.
+    pub fn set_default_translation(&mut self, display: TranslationDisplay) {
+        self.default_translation = display;
+    }
+
+    /// Set the antibody numbering new views start with.
+    pub fn set_default_numbering(&mut self, mode: NumberingMode) {
+        self.default_numbering = mode;
+    }
+
     /// The cache for `id`, read-only. `None` when the view has never painted.
     pub fn get(&self, id: ViewId) -> Option<&SequenceView> {
-        self.0.get(&id)
+        self.views.get(&id)
     }
 
     /// The cache for `id`, creating an empty one if this is its first paint.
     pub fn get_or_default(&mut self, id: ViewId) -> &mut SequenceView {
-        self.0.entry(id).or_default()
+        let default = &self.default_translation;
+        let numbering = self.default_numbering;
+        self.views.entry(id).or_insert_with(|| SequenceView {
+            translation: default.clone(),
+            numbering,
+            ..Default::default()
+        })
     }
 
     /// Drop caches whose view is gone. Cheap; call after closing a view.
     pub fn retain_open(&mut self, ws: &seqforge_session::Workspace) {
-        self.0.retain(|id, _| ws.view(*id).is_some());
+        self.views.retain(|id, _| ws.view(*id).is_some());
     }
 }
 
@@ -672,11 +737,17 @@ pub struct SequenceView {
     /// context menu. Falls back to the caret when the click missed the sequence
     /// row. `None` until the first sequence right-click.
     context_seq_pos: Option<usize>,
-    /// Which in-canvas translation lanes are shown (View → Translation). Transient
+    /// Which in-canvas translation lanes are shown (Translations menu). Transient
     /// per-view state (like the active enzyme set), toggled through `AppCommand`.
     pub translation: TranslationDisplay,
     /// Which primer overlays the map shows (Inspector Primers header toggles).
     pub primer_display: PrimerDisplay,
+    /// Stop drawing the enzyme cut sites (the chosen enzymes stay chosen, so
+    /// showing them again is instant). Per-view, session-scoped.
+    pub cut_sites_hidden: bool,
+    /// The translation layers as they were when "Show translations" was switched
+    /// off, so switching it on again restores exactly those.
+    translation_stash: Option<TranslationDisplay>,
     /// Which features the map draws (Inspector Features header + per-row toggles).
     /// `source` hidden by default. See [`FeatureVisibility`].
     pub feature_visibility: FeatureVisibility,
@@ -698,9 +769,71 @@ pub struct SequenceView {
     /// the range is extended past a codon boundary. Cleared on any non-codon
     /// selection. See the shift-click handler below.
     translation_anchor: Option<std::ops::Range<usize>>,
+    /// The antibody numbering drawn over a protein's residues (`display --numbering`).
+    pub numbering: NumberingMode,
+    /// The numbering of the document, worked out on a thread while it is on: the answer for the
+    /// version the key names, so the labels line up with the residues only when it is fresh.
+    numbering_bg: crate::background::Latest<(u64, NumberingMode, u64), std::sync::Arc<NumberingCache>>,
+}
+
+/// The range a double-click on a translated residue selects: the ORF run it sits in
+/// (`orf`), else the translated feature that covers it, else everything its reading
+/// frame lane translates (`lane`), else just its codon.
+/// `translated` are the spans of the features whose translation is on screen.
+fn whole_translation(
+    codon: &std::ops::Range<usize>,
+    orf: Option<(usize, usize)>,
+    translated: &[Span],
+    lane: Option<(usize, usize)>,
+) -> (usize, usize) {
+    orf.or_else(|| {
+        translated
+            .iter()
+            .find(|sp| sp.start <= codon.start && codon.end <= sp.start + sp.len)
+            .map(|sp| (sp.start, sp.start + sp.len))
+    })
+    .or(lane)
+    .unwrap_or((codon.start, codon.end))
 }
 
 impl SequenceView {
+    /// Whether the enzyme cut sites are drawn.
+    pub fn show_cut_sites(&self) -> bool {
+        !self.cut_sites_hidden
+    }
+
+    /// Show or hide every translation layer at once. Hiding remembers the layers
+    /// (and keeps the ORF options); showing restores them, or — when there is
+    /// nothing remembered — turns on the CDS translations.
+    ///
+    /// `shown` is whether any translation is drawn now ([`TranslationDisplay::is_visible`]):
+    /// a view with "CDS translations" on but no CDS counts as off, so showing turns on
+    /// whatever there is to show and hiding clears the idle setting.
+    pub fn set_translations_visible(&mut self, on: bool, shown: bool) {
+        if on == shown {
+            return;
+        }
+        if on {
+            let mut restored = self.translation_stash.take().unwrap_or_else(|| {
+                let mut d = self.translation.clone();
+                d.show_cds = true;
+                d
+            });
+            // Option changes made while hidden (min length, strands…) win.
+            restored.orf_min_aa = self.translation.orf_min_aa;
+            restored.orf_stop_to_stop = self.translation.orf_stop_to_stop;
+            restored.orf_forward_only = self.translation.orf_forward_only;
+            restored.show_runon = self.translation.show_runon;
+            self.translation = restored;
+        } else {
+            self.translation_stash = Some(self.translation.clone());
+            self.translation.frames = [false; 6];
+            self.translation.show_cds = false;
+            self.translation.show_orfs = false;
+            self.translation.features.clear();
+        }
+    }
+
     // ── Stage a destructive edit from outside the canvas (Edit menu) ──────
     // These arm the same `PendingEdit` an in-canvas keystroke would, so a menu
     // Cut/Delete/Paste previews before commit instead of mutating immediately.
@@ -720,8 +853,8 @@ impl SequenceView {
     }
 
     /// Arm a staged Paste at `pos` (clipboard bytes materialize in the preview).
-    pub fn stage_paste(&mut self, pos: usize) {
-        self.pending = Some(PendingEdit::Paste { pos });
+    pub fn stage_paste(&mut self, pos: usize, end: usize) {
+        self.pending = Some(PendingEdit::Paste { pos, end });
     }
 
     /// One-line summary of the staged edit (op + size), or `None` when nothing
@@ -828,7 +961,11 @@ impl SequenceView {
             Some(p) => (p.text.as_slice(), &p.annotations),
             None => (buffer.text.as_slice(), annotations),
         };
-        let cut_sites: &[CutSite] = if staging { &[] } else { &view.cut_sites };
+        let cut_sites: &[CutSite] = if staging || self.cut_sites_hidden {
+            &[]
+        } else {
+            &view.cut_sites
+        };
         // Parallel to cut_sites; both suppressed while staging.
         let methyl_states: &[MethylState] = if staging { &[] } else { &view.methyl_states };
         let seq_len = seq.len();
@@ -844,10 +981,11 @@ impl SequenceView {
             .max(cfg.settings.editor.min_annot_row_height);
         let ruler_h = cfg.settings.editor.ruler_height.max(ruler_size + 2.0);
         let block_gap = cfg.settings.editor.block_gap;
-        let left_margin = cfg.settings.editor.left_margin;
+        let left_margin_setting = cfg.settings.editor.left_margin;
         let right_margin = cfg.settings.editor.right_margin;
         // Cut-site labels render at `label_size` (same as feature labels).
-        let cut_label_row_h = label_size + 3.0;
+        let cut_spacing = cfg.settings.editor.cut_site_spacing;
+        let cut_label_row_h = label_size + 3.0 + cut_spacing.row_gap();
         let label_overflow = cfg.settings.editor.label_overflow;
 
         let font_id = egui::FontId::monospace(font_size);
@@ -856,23 +994,37 @@ impl SequenceView {
 
         // Measure char_width from an actual galley so feature bar positions use
         // the same per-character advance that LayoutJob renders.
+        let letter_spacing = cfg.settings.font.letter_spacing.clamp(0.0, 8.0);
         let (char_width, char_height, label_char_w) = ui.fonts(|f| {
             let probe = f.layout_no_wrap("A".repeat(64), font_id.clone(), egui::Color32::BLACK);
             let label_probe =
                 f.layout_no_wrap("A".repeat(32), small_font.clone(), egui::Color32::BLACK);
             (
-                probe.rect.width() / 64.0,
+                // One base column: the glyph's advance plus the letter spacing
+                // (every column-aligned thing — features, ruler, cut sites —
+                // shares this one advance; the strands are laid out to match).
+                probe.rect.width() / 64.0 + letter_spacing,
                 f.row_height(&font_id),
                 label_probe.rect.width() / 32.0,
             )
         });
+        // The left margin holds the 5'/3' designators, flush against the sequence,
+        // so it never shrinks below their width (two letters and a small gap).
+        let left_margin = left_margin_setting.max(2.0 * char_width + 4.0);
         // Half-band = letter row + air to the mid-strand rail (layout-first gutter).
-        let spine_gap = (cfg.settings.editor.strand_bar_height - char_height).max(4.0);
+        let spine_gap = (cfg.settings.editor.strand_bar_height - char_height).max(4.0)
+            + cfg.settings.editor.rail_gap.clamp(0.0, 30.0);
         let strand_h = char_height + spine_gap;
 
         // Fit the line width to the available pane width.
         let avail = (ui.available_width() - left_margin - right_margin).max(char_width);
-        let line_width = ((avail / char_width) as usize).max(10);
+        // A fixed "bases per line" wins over fitting the pane.
+        let fixed_line = cfg.settings.editor.bases_per_line;
+        let line_width = if fixed_line > 0 {
+            fixed_line.max(10)
+        } else {
+            ((avail / char_width) as usize).max(10)
+        };
         // `.max(1)` keeps an empty buffer addressable (caret + click) and matches
         // `build_block_layouts` so `n_blocks` and `block_layouts.len()` agree.
         let n_blocks = seq_len.div_ceil(line_width).max(1);
@@ -880,8 +1032,15 @@ impl SequenceView {
 
         // ── Translation lanes (memoized on version + display) ────────────
         // Suppressed while staging (like cut sites / search).
-        let show_trans = self.translation.is_active() && !staging;
+        let show_trans = self.translation.is_active() && !staging && !buffer.molecule.is_protein();
         let mut trans_cache = self.translation_cache.take();
+        // Which kinds translate comes from the feature-kinds table. Kept on the
+        // display itself so a change of table (like any other toggle) is what
+        // makes the cache stale — and nothing else does.
+        let translating = cfg.theme.kinds.translating_keys();
+        if *self.translation.translatable != translating {
+            self.translation.translatable = std::sync::Arc::new(translating);
+        }
         if show_trans {
             let stale = trans_cache
                 .as_ref()
@@ -892,6 +1051,7 @@ impl SequenceView {
                     annotations,
                     buffer.version,
                     self.translation.clone(),
+                    buffer.is_circular(),
                 ));
             }
         } else {
@@ -901,7 +1061,8 @@ impl SequenceView {
         // Only the global frame lanes form the position-owned band; per-feature
         // CDS translations ride under their own bar (Features track, T3).
         let frame_band_rows = trans_cache.as_ref().map_or(0, |c| c.frame_band_rows());
-        let trans_band_h = frame_band_rows as f32 * aa_row_h;
+        let track_gap = cfg.settings.editor.track_spacing.px();
+        let trans_band_h = frame_band_rows as f32 * (aa_row_h + track_gap);
 
         // ── Primer attachment-state (memoized on version) ─────────────────
         // Suppressed while staging (like cut sites / search / translation).
@@ -927,20 +1088,83 @@ impl SequenceView {
             .map(|c| c.attachments.as_slice())
             .unwrap_or(&[]);
 
-        // Shared per-frame render style (sizing + fonts + colours).
+        // ── Antibody numbering (worked out on a thread, per version) ──────
+        // Off while staging: the numbers belong to the committed sequence. Numbering a protein
+        // takes tens to hundreds of milliseconds, so it never runs in a frame: the band is
+        // drawn once the answer for this version arrives (the old labels would sit on the wrong
+        // residues after an edit), and the band's room is kept meanwhile.
+        let protein = buffer.molecule.is_protein();
+        let numbering_on = protein && self.numbering != NumberingMode::Off && !staging;
+        let numbering_cache: Option<std::sync::Arc<NumberingCache>> = if numbering_on {
+            let key = (buffer.version, self.numbering, seqforge_bio::constant_references_id());
+            self.numbering_bg.update(key, || {
+                let (text, mode, version) = (buffer.text.clone(), self.numbering, buffer.version);
+                Box::new(move || std::sync::Arc::new(NumberingCache::build(&text, mode, version)))
+            });
+            if self.numbering_bg.busy() {
+                ui.ctx().request_repaint_after(Duration::from_millis(40));
+            }
+            self.numbering_bg
+                .current()
+                .filter(|c| c.version == buffer.version && c.mode == self.numbering)
+                .cloned()
+        } else {
+            self.numbering_bg.clear();
+            None
+        };
+        let numbering_h = if numbering_on {
+            numbering::band_height(ruler_size)
+        } else {
+            0.0
+        };
+
+        // Shared per-frame render style (sizing + fonts + colors).
         let style = Style {
             char_width,
+            letter_spacing,
             char_height,
             label_char_w,
-            ruler_h,
+            ruler_h: ruler_h
+                + if buffer.molecule.is_protein() {
+                    tracks::ruler::PROTEIN_GAP
+                } else {
+                    0.0
+                },
             strand_h,
             annot_row_h,
             cut_label_row_h,
             aa_row_h,
+            track_gap,
+            cut_min_leader: cut_spacing.min_leader(),
             // Primer arrows show the oligo's bases (match/mismatch), so the row
             // must fit a monospace glyph — size it to the sequence row height.
             primer_row_h: char_height,
             block_gap,
+            protein: buffer.molecule.is_protein(),
+            numbering_h,
+            numbering_regions: cfg.settings.protein.numbering.show_regions,
+            numbering_colours: {
+                let u = &cfg.theme.ui;
+                numbering::NumberingColours {
+                    text: u.numbering_text.map_or(u.ruler_text.0, |c| c.0),
+                    framework: u
+                        .numbering_framework
+                        .map_or(u.ruler_text.0.gamma_multiply(0.45), |c| c.0),
+                    cdr: [u.numbering_cdr1.0, u.numbering_cdr2.0, u.numbering_cdr3.0],
+                    constant: [
+                        u.numbering_constant_1.0,
+                        u.numbering_constant_2.0,
+                        u.numbering_constant_3.0,
+                        u.numbering_constant_4.0,
+                    ],
+                }
+            },
+            residue_palette: residue::ResiduePalette::new(
+                &cfg.settings.protein,
+                cfg.theme.translation.stop.0,
+                ui.visuals().text_color().gamma_multiply(0.4),
+                ui.visuals().dark_mode,
+            ),
             min_above_sequence: cfg.settings.editor.min_above_sequence,
             line_width,
             label_overflow,
@@ -952,12 +1176,18 @@ impl SequenceView {
             hover_wash: cfg.theme.ui.hover_wash.0,
             cursor_color: cfg.theme.ui.cursor.0,
             cut_site_color: cfg.theme.ui.cut_site.0,
+            cut_label_color: cfg.theme.cut_label_color(),
+            cut_hover_color: cfg.theme.cut_hover_color(),
             label_text_light: cfg.theme.ui.label_text.0,
             label_text_dark: cfg.theme.ui.label_text_alt.0,
             ruler_text: cfg.theme.ui.ruler_text.0,
+            strand_rail_color: cfg.theme.ui.strand_rail.map(|c| c.0),
+            strand_label_color: cfg.theme.ui.strand_label.map(|c| c.0),
             aa_stop: cfg.theme.translation.stop.0,
             aa_start: cfg.theme.translation.start.0,
-            orf_wash: cfg.theme.translation.orf_wash.0,
+            orf_forward: cfg.theme.translation.orf_forward.0,
+            orf_reverse: cfg.theme.translation.orf_reverse.0,
+            aa_text: cfg.theme.translation.text.map(|c| c.0),
             primer_mismatch: cfg.theme.ui.mismatch.0,
             diff_add_bg: cfg.theme.diff.add_bg.0,
             diff_del_bg: cfg.theme.diff.del_bg.0,
@@ -1023,6 +1253,11 @@ impl SequenceView {
         let total_height = *block_offsets.last().unwrap_or(&0.0);
         let content_width = left_margin + line_width as f32 * char_width + right_margin;
         let alloc_width = content_width.max(ui.available_width());
+        // Center the sequence block in the pane: whatever the lines leave over
+        // (the part-column left by fitting to the window, or all the slack of a
+        // fixed "bases per line" narrower than the pane) is split evenly on both
+        // sides. Painting origin, hit-testing and the block separators all use it.
+        let x_center = ((ui.available_width() - content_width) / 2.0).max(0.0);
 
         // Consume the one-shot scroll request: center the target block in the
         // viewport this frame, then clear so the user can scroll freely.
@@ -1039,7 +1274,7 @@ impl SequenceView {
             .as_ref()
             .map_or((None, None), |p| (p.added, p.deleted));
 
-        let stack = TrackStack::new();
+        let stack = TrackStack::for_molecule(buffer.molecule.is_protein());
         let theme = &cfg.theme;
         let show_orfs = self.translation.show_orfs;
         let primer_display = self.primer_display;
@@ -1068,7 +1303,13 @@ impl SequenceView {
             })
             .collect();
 
-        let mut scroll_area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        // A fixed line can be wider than the pane: then scroll sideways too.
+        let mut scroll_area = if fixed_line > 0 {
+            egui::ScrollArea::both()
+        } else {
+            egui::ScrollArea::vertical()
+        }
+        .auto_shrink([false, false]);
         if let Some(offset) = scroll_offset {
             scroll_area = scroll_area.vertical_scroll_offset(offset);
         }
@@ -1080,7 +1321,8 @@ impl SequenceView {
             );
             let rect = response.rect;
             let clip = painter.clip_rect();
-            let seq_x0 = rect.min.x + left_margin;
+            let content_x0 = rect.min.x + x_center;
+            let seq_x0 = content_x0 + left_margin;
 
             // Build the read-only per-block context. `blink_on` / `hovered` are
             // only used at paint time; hit collection passes placeholders.
@@ -1110,12 +1352,14 @@ impl SequenceView {
                         added: diff_added,
                         deleted: diff_deleted,
                         selection,
+                        selection_bottom: view.selection.bottom_range(),
                         selected_feature,
                         selected_primer,
                         blink_on,
                         hovered_cut_site: hovered,
                         hover_footprint,
                         layout: &block_layouts[block_idx],
+                        numbering: numbering_cache.as_deref(),
                     }
                 };
 
@@ -1131,7 +1375,7 @@ impl SequenceView {
                     break;
                 }
                 let ctx = make_ctx(block_idx, false, None, None);
-                stack.hit_block(&ctx, block_y, seq_x0, rect.min.x, &mut hits);
+                stack.hit_block(&ctx, block_y, seq_x0, content_x0, &mut hits);
             }
 
             // ── Interactions ──────────────────────────────────────────────
@@ -1144,12 +1388,13 @@ impl SequenceView {
                     line_width,
                     seq_len,
                     block_offsets,
-                    left_margin,
+                    left_margin + x_center,
                 )
             });
 
             let shift_held = ui.input(|i| i.modifiers.shift);
             let cmd_held = ui.input(|i| i.modifiers.command);
+            let alt_held = ui.input(|i| i.modifiers.alt);
 
             // One selection setter — the whole intent (range / object) in one
             // atomic `Select(ViewSelection)` (mutual exclusion is structural now).
@@ -1159,9 +1404,55 @@ impl SequenceView {
             // The current editable range anchor (object selections surface theirs).
             let cur_range = view.selection.text_range();
 
+            // The pane below the sequence is blank space too: a click there deselects
+            // (the painted canvas is only as tall as its content).
+            let viewport = ui.clip_rect();
+            if viewport.max.y > rect.max.y + 1.0 {
+                let below = Rect::from_min_max(
+                    Pos2::new(viewport.min.x, rect.max.y),
+                    Pos2::new(viewport.max.x, viewport.max.y),
+                );
+                let below_click = ui.interact(below, ui.id().with("below_sequence"), Sense::click());
+                if below_click.clicked()
+                    && seq_len > 0
+                    && let Some(sel) = cur_range
+                    && !matches!(view.selection, ViewSelection::Text(s) if s.anchor == s.focus)
+                {
+                    push_select(cmds, ViewSelection::Text(Selection::cursor(sel.focus)));
+                }
+            }
+
             if response.clicked() {
                 if let Some(pos) = ptr {
-                    if shift_held {
+                    if shift_held && find_hit(&hits, pos, Hit::as_cut_site).is_some() {
+                        // Shift+click on a cut site: select from the selected cut to
+                        // this one, cut to cut on both strands.
+                        if let Some(site_idx) = find_hit(&hits, pos, Hit::as_cut_site) {
+                            let site = &cut_sites[site_idx];
+                            cmds.push((
+                                AppCommand::ExtendCutSelection {
+                                    to: CutSiteKey {
+                                        enzyme: site.enzyme.clone(),
+                                        recognition_start: site.recognition.start,
+                                    },
+                                },
+                                None,
+                            ));
+                        }
+                    } else if alt_held
+                        && !shift_held
+                        && buffer.is_circular()
+                        && let (Some(sel), Some(p)) = (cur_range, ptr_seq)
+                    {
+                        // Alt+click on a circular sequence extends the other way round: forward
+                        // from the anchor through the origin to the clicked base, so the
+                        // selection is everything except the stretch between the two clicks
+                        // (shift-click takes that stretch instead).
+                        push_select(
+                            cmds,
+                            ViewSelection::Text(Selection { anchor: sel.anchor, focus: p, wrap: true }),
+                        );
+                    } else if shift_held {
                         // Shift+click extends the selection. Over a translation
                         // codon cell, keep *both* the origin codon and the
                         // clicked codon whole (see `translation_anchor`).
@@ -1183,14 +1474,39 @@ impl SequenceView {
                                 }
                                 None => Selection::range(codon.start, codon.end),
                             }),
-                            (None, _) => ptr_seq.map(|p| match cur_range {
-                                Some(sel) => Selection {
-                                    anchor: sel.anchor,
-                                    focus: p,
-                                    wrap: sel.wrap,
-                                },
-                                None => Selection::cursor(p),
-                            }),
+                            (None, _) => {
+                                // Over a feature, extend to the feature's far end (its end when
+                                // it lies ahead of the anchor, its start when behind), so the
+                                // whole feature joins the selection; elsewhere, to the base.
+                                let feat_span = find_hit(&hits, pos, Hit::as_feature)
+                                    .and_then(|i| render_ann.by_position(i))
+                                    .map(|f| f.selection_span(seq_len));
+                                match (feat_span, cur_range) {
+                                    (Some(span), Some(sel)) => {
+                                        let focus = if span.start >= sel.anchor {
+                                            span.end(seq_len)
+                                        } else {
+                                            span.start
+                                        };
+                                        Some(Selection {
+                                            anchor: sel.anchor,
+                                            focus,
+                                            wrap: sel.wrap,
+                                        })
+                                    }
+                                    (Some(span), None) => {
+                                        Some(Selection::from_span(span, seq_len))
+                                    }
+                                    (None, _) => ptr_seq.map(|p| match cur_range {
+                                        Some(sel) => Selection {
+                                            anchor: sel.anchor,
+                                            focus: p,
+                                            wrap: sel.wrap,
+                                        },
+                                        None => Selection::cursor(p),
+                                    }),
+                                }
+                            }
                         };
                         if let Some(sel) = new_sel {
                             push_select(cmds, ViewSelection::Text(sel));
@@ -1267,9 +1583,15 @@ impl SequenceView {
                             // Empty / new buffer: never clear to None from the
                             // canvas — always leave a live caret at 0.
                             push_select(cmds, ViewSelection::Text(Selection::cursor(0)));
+                        } else if let Some(sel) = cur_range {
+                            // Blank space off the sequence: deselect. The selection
+                            // (a range or an object) collapses to a caret where its
+                            // focus was — a margin click must not wipe the caret.
+                            if !matches!(view.selection, ViewSelection::Text(s) if s.anchor == s.focus)
+                            {
+                                push_select(cmds, ViewSelection::Text(Selection::cursor(sel.focus)));
+                            }
                         }
-                        // Non-empty, no seq hit: leave selection alone (refocus
-                        // only). Past-EOF / margin clicks must not wipe the caret.
                     }
                 }
             }
@@ -1287,9 +1609,53 @@ impl SequenceView {
                             },
                             None,
                         ));
+                    } else if let Some(codon) = find_hit(&hits, p, Hit::as_codon) {
+                        // Double-click a residue → select the whole translation it
+                        // belongs to: its ORF run, else the translated feature that
+                        // covers it, else the whole reading-frame lane, else the codon.
+                        let translated: Vec<Span> = render_ann
+                            .iter()
+                            .filter(|f| {
+                                self.translation
+                                    .wants_feature(f.id, cfg.theme.kinds.translates(&f.raw_kind))
+                            })
+                            .map(|f| {
+                                // The run-on ("in frame with …") codons belong to the
+                                // feature's translation: include them in what it selects.
+                                let own = f.selection_span(seq_len);
+                                let runon = trans_cache
+                                    .as_ref()
+                                    .and_then(|c| c.feature_glyphs.iter().find(|a| a.id == f.id))
+                                    .and_then(|a| a.runon_range_in(0, seq_len));
+                                match runon {
+                                    Some((rs, re)) => {
+                                        let (s, e) = (own.start.min(rs), (own.start + own.len).max(re));
+                                        Span::new(s, e - s)
+                                    }
+                                    None => own,
+                                }
+                            })
+                            .collect();
+                        let whole = whole_translation(
+                            &codon,
+                            find_hit(&hits, p, Hit::as_orf).map(|o| (o.start, o.end)),
+                            &translated,
+                            find_hit(&hits, p, Hit::as_lane).map(|l| (l.start, l.end)),
+                        );
+                        self.translation_anchor = None;
+                        push_select(
+                            cmds,
+                            ViewSelection::Text(Selection::range(whole.0, whole.1)),
+                        );
                     } else if let Some(fc) = find_hit(&hits, p, Hit::as_feature)
                         .and_then(|fi| render_ann.by_position(fi))
-                        .map(|f| FeatureContext::from_feature(f, seq_len))
+                        .map(|f| {
+                            FeatureContext::from_feature(
+                                f,
+                                seq_len,
+                                cfg.theme.kinds.translates(&f.raw_kind),
+                            )
+                        })
                     {
                         cmds.push((open_edit_feature_cmd(&fc), None));
                     }
@@ -1301,7 +1667,13 @@ impl SequenceView {
                 self.context_feature = ptr.and_then(|p| {
                     find_hit(&hits, p, Hit::as_feature)
                         .and_then(|fi| render_ann.by_position(fi))
-                        .map(|f| FeatureContext::from_feature(f, seq_len))
+                        .map(|f| {
+                            FeatureContext::from_feature(
+                                f,
+                                seq_len,
+                                cfg.theme.kinds.translates(&f.raw_kind),
+                            )
+                        })
                 });
                 // If no feature was hit, capture an ORF run under the pointer.
                 self.context_orf = if self.context_feature.is_some() {
@@ -1324,10 +1696,19 @@ impl SequenceView {
                 .as_ref()
                 .is_some_and(|fc| self.translation.features.contains(&fc.id));
             // Operands for the sequence menu (feature/ORF branches ignore these).
-            let seq_sel_range = selection.filter(|s| !s.is_cursor()).map(|s| s.ordered());
+            let seq_sel_range = selection.and_then(|s| s.linear_range());
+            // What "Copy As → Reverse Complement" reads: for a cut fragment, exactly the
+            // bottom strand's span.
+            let seq_rev_range = view.selection.copy_extent(true);
             let seq_paste_pos = ctx_seq_pos
                 .or_else(|| selection.map(|s| s.ordered().0))
                 .unwrap_or(0);
+            // Pasting over a selection replaces it (as typing does): when the menu was opened inside
+            // the selection, or on no particular position.
+            let seq_paste_end = match seq_sel_range {
+                Some((s, e)) if ctx_seq_pos.is_none_or(|p| (s..=e).contains(&p)) => e,
+                _ => seq_paste_pos,
+            };
             let seq_can_paste = !clipboard.is_empty();
             let seq_is_circular = buffer.is_circular();
             response.context_menu(|ui| {
@@ -1344,6 +1725,8 @@ impl SequenceView {
                                     kind: "CDS".to_string(),
                                     label: "ORF".to_string(),
                                     strand: strand_flag(orf.strand).to_string(),
+                                    color: None,
+                                    note: None,
                                     target: Target::active(),
                                 }),
                                 None,
@@ -1355,7 +1738,40 @@ impl SequenceView {
                     // ── Sequence context menu ─────────────────────────────
                     let has_range = seq_sel_range.is_some();
                     if ui
-                        .add_enabled(has_range, egui::Button::new("Copy  ⌘C"))
+                        .add_enabled(
+                            seq_len > 0,
+                            crate::keymap::menu_item(
+                                "Select All",
+                                egui::Modifiers::COMMAND,
+                                egui::Key::A,
+                            ),
+                        )
+                        .clicked()
+                    {
+                        cmds.push((AppCommand::SelectAll, None));
+                        ui.close_menu();
+                    }
+                    if ui
+                        .add_enabled(seq_len > 0, egui::Button::new("Invert Selection"))
+                        .on_hover_text(
+                            "Select everything outside the current selection (on a circular sequence, the \
+                             arc round through the origin)",
+                        )
+                        .clicked()
+                    {
+                        cmds.push((AppCommand::InvertSelection, None));
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui
+                        .add_enabled(
+                            has_range,
+                            crate::keymap::menu_item(
+                                "Copy",
+                                egui::Modifiers::COMMAND,
+                                egui::Key::C,
+                            ),
+                        )
                         .clicked()
                     {
                         if let Some((start, end)) = seq_sel_range {
@@ -1372,9 +1788,17 @@ impl SequenceView {
                         ui.close_menu();
                     }
                     ui.add_enabled_ui(has_range, |ui| {
-                        ui.menu_button("Copy As", |ui| {
-                            if ui.button("Reverse Complement").clicked() {
-                                if let Some((start, end)) = seq_sel_range {
+                        crate::menus::submenu(ui, "Copy As", |ui| {
+                            if ui
+                                .add(crate::keymap::menu_item(
+                                    "Reverse Complement",
+                                    Modifiers::COMMAND | Modifiers::ALT,
+                                    Key::C,
+                                ))
+                                .on_hover_text("The 3' strand of the selection, read 5' to 3'")
+                                .clicked()
+                            {
+                                if let Some((start, end)) = seq_rev_range {
                                     cmds.push((
                                         AppCommand::Viewer(ViewerRequest::Copy {
                                             start,
@@ -1387,7 +1811,15 @@ impl SequenceView {
                                 }
                                 ui.close_menu();
                             }
-                            if ui.button("Amino Acids").clicked() {
+                            if ui
+                                .add(crate::keymap::menu_item(
+                                    "Amino Acids",
+                                    Modifiers::COMMAND | Modifiers::SHIFT,
+                                    Key::C,
+                                ))
+                                .on_hover_text("The amino acids of the selection, read in frame 1 from its first base")
+                                .clicked()
+                            {
                                 if let Some((start, end)) = seq_sel_range {
                                     cmds.push((AppCommand::CopyAminoAcids { start, end }, None));
                                 }
@@ -1396,7 +1828,10 @@ impl SequenceView {
                         });
                     });
                     if ui
-                        .add_enabled(has_range, egui::Button::new("Cut  ⌘X"))
+                        .add_enabled(
+                            has_range,
+                            crate::keymap::menu_item("Cut", egui::Modifiers::COMMAND, egui::Key::X),
+                        )
                         .clicked()
                     {
                         if let Some((start, end)) = seq_sel_range {
@@ -1408,11 +1843,18 @@ impl SequenceView {
                         ui.close_menu();
                     }
                     if ui
-                        .add_enabled(seq_can_paste, egui::Button::new("Paste  ⌘V"))
+                        .add_enabled(
+                            seq_can_paste,
+                            crate::keymap::menu_item(
+                                "Paste",
+                                egui::Modifiers::COMMAND,
+                                egui::Key::V,
+                            ),
+                        )
                         .clicked()
                     {
                         cmds.push((
-                            AppCommand::StageEdit(StagedEdit::Paste { pos: seq_paste_pos }),
+                            AppCommand::StageEdit(StagedEdit::Paste { pos: seq_paste_pos, end: seq_paste_end }),
                             None,
                         ));
                         ui.close_menu();
@@ -1430,6 +1872,15 @@ impl SequenceView {
                         ui.close_menu();
                     }
                     ui.separator();
+                    if protein
+                        && ui
+                            .button("Peptide from Selection")
+                            .on_hover_text("Open the selected residues (all of them when nothing is selected) in the peptide editor")
+                            .clicked()
+                    {
+                        cmds.push((AppCommand::PeptideFromSelection, None));
+                        ui.close_menu();
+                    }
                     if ui
                         .add_enabled(has_range, egui::Button::new("New Feature from Selection…"))
                         .clicked()
@@ -1462,6 +1913,33 @@ impl SequenceView {
                                     strand: Strand::Forward,
                                     frame: 1,
                                 },
+                                None,
+                            ));
+                        }
+                        ui.close_menu();
+                    }
+                    if ui
+                        .add_enabled(
+                            has_range && !buffer.molecule.is_protein(),
+                            egui::Button::new("Open Translation in New File"),
+                        )
+                        .on_hover_text(
+                            "Translate the selection (frame 1 from its first base) into a new protein document (translate-to-document)",
+                        )
+                        .clicked()
+                    {
+                        if let Some((start, end)) = seq_sel_range {
+                            cmds.push((
+                                AppCommand::Viewer(ViewerRequest::TranslateToDocument {
+                                    start: Some(start),
+                                    end: Some(end),
+                                    strand: "+".to_string(),
+                                    frame: 1,
+                                    to_stop: false,
+                                    name: None,
+                                    out: None,
+                                    target: Target::active(),
+                                }),
                                 None,
                             ));
                         }
@@ -1548,14 +2026,29 @@ impl SequenceView {
             });
 
             if response.drag_started() {
-                let on_annot = ptr.is_some_and(|p| find_hit(&hits, p, Hit::as_feature).is_some());
-                let on_hit = ptr.is_some_and(|p| find_hit(&hits, p, Hit::as_search).is_some());
-                let on_site = ptr.is_some_and(|p| find_hit(&hits, p, Hit::as_cut_site).is_some());
+                // A drag is only recognized once the pointer has moved a few pixels, so
+                // `ptr` is already past where the button went down. The selection starts
+                // where it went down.
+                let press = ui.input(|i| i.pointer.press_origin()).or(ptr);
+                let press_seq = press.and_then(|p| {
+                    screen_to_seq(
+                        p,
+                        rect,
+                        char_width,
+                        line_width,
+                        seq_len,
+                        block_offsets,
+                        left_margin + x_center,
+                    )
+                });
+                let on_annot = press.is_some_and(|p| find_hit(&hits, p, Hit::as_feature).is_some());
+                let on_hit = press.is_some_and(|p| find_hit(&hits, p, Hit::as_search).is_some());
+                let on_site = press.is_some_and(|p| find_hit(&hits, p, Hit::as_cut_site).is_some());
                 if !on_annot && !on_hit && !on_site {
                     if seq_len == 0 {
                         self.drag_start = Some(0);
                         push_select(cmds, ViewSelection::Text(Selection::cursor(0)));
-                    } else if let Some(p) = ptr_seq {
+                    } else if let Some(p) = press_seq {
                         self.drag_start = Some(p);
                         push_select(cmds, ViewSelection::Text(Selection::cursor(p)));
                     }
@@ -1583,6 +2076,36 @@ impl SequenceView {
             // The hovered cut site promotes its full staple (paint-time only).
             let hover_pos = response.hover_pos();
             let hovered_site_idx = hover_pos.and_then(|p| find_hit(&hits, p, Hit::as_cut_site));
+            // A text caret over the letters (a click there places the insertion
+            // point), the ordinary arrow everywhere else. A hovered enzyme label
+            // keeps the arrow: that is a button, not text.
+            if hovered_site_idx.is_none()
+                && hover_pos.is_some_and(|p| find_hit(&hits, p, Hit::as_sequence).is_some())
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            }
+            // A protein's residue under the pointer: its position and three-letter name, and its
+            // EU / variable-domain number when the numbering is on.
+            if protein
+                && !staging
+                && hovered_site_idx.is_none()
+                && let Some(p) = hover_pos.filter(|p| find_hit(&hits, *p, Hit::as_sequence).is_some())
+                && let Some(i) = screen_to_residue(
+                    p,
+                    rect,
+                    char_width,
+                    line_width,
+                    seq_len,
+                    block_offsets,
+                    left_margin + x_center,
+                )
+                && let Some(tip) = numbering::residue_tip(&buffer.text, i, numbering_cache.as_deref())
+            {
+                response.clone().on_hover_ui_at_pointer(|ui| {
+                    // One line: a tooltip would otherwise wrap to the width of its first word.
+                    ui.add(egui::Label::new(tip).wrap_mode(egui::TextWrapMode::Extend));
+                });
+            }
             // Hovered primer/enzyme footprint → a neutral wash on the template
             // (paint-time only, ephemeral). A primer under the pointer takes
             // priority (the more specific object): its annealed `binding` range,
@@ -1622,12 +2145,12 @@ impl SequenceView {
                     break;
                 }
                 let ctx = make_ctx(block_idx, blink_on, hovered_site_idx, hover_footprint);
-                stack.paint_block(&ctx, block_y, seq_x0, rect.min.x, &painter);
+                stack.paint_block(&ctx, block_y, seq_x0, content_x0, &painter);
 
                 // Block separator (stack chrome).
                 if block_idx + 1 < n_blocks {
                     painter.hline(
-                        rect.min.x..=rect.min.x + content_width,
+                        content_x0..=content_x0 + content_width,
                         block_y + block_h - block_gap * 0.5,
                         Stroke::new(0.5, style.text_color.gamma_multiply(0.18)),
                     );
@@ -1661,8 +2184,53 @@ impl SequenceView {
 mod tests {
     use super::{
         PendingEdit, Preview, SequenceView, apply_splice, iupac_filter, move_focus, stage_input,
+        whole_translation,
     };
+    use seqforge_core::Span;
     use seqforge_core::{Annotations, Buffer, Topology, ViewId, ViewerRequest};
+
+    #[test]
+    fn a_double_click_selects_the_orf_else_the_translated_feature_else_the_codon() {
+        let features = [Span::new(100, 300), Span::new(1000, 90)];
+        // On an ORF run: the ORF, whatever features lie under it.
+        assert_eq!(
+            whole_translation(&(150..153), Some((120, 420)), &features, None),
+            (120, 420)
+        );
+        // On a translated feature (no ORF): the whole feature, from any residue.
+        assert_eq!(
+            whole_translation(&(100..103), None, &features, None),
+            (100, 400)
+        );
+        assert_eq!(
+            whole_translation(&(397..400), None, &features, None),
+            (100, 400)
+        );
+        assert_eq!(
+            whole_translation(&(1030..1033), None, &features, None),
+            (1000, 1090)
+        );
+        // A codon straddling a feature's edge belongs to neither.
+        assert_eq!(
+            whole_translation(&(398..401), None, &features, None),
+            (398, 401)
+        );
+        // Nothing around it: just the codon.
+        assert_eq!(
+            whole_translation(&(600..603), None, &features, None),
+            (600, 603)
+        );
+        // A plain reading-frame lane (no ORF or feature): everything the lane translates.
+        assert_eq!(
+            whole_translation(&(600..603), None, &features, Some((1, 2998))),
+            (1, 2998)
+        );
+        // An ORF or a translated feature still wins over the lane.
+        assert_eq!(
+            whole_translation(&(150..153), None, &features, Some((1, 2998))),
+            (100, 400)
+        );
+    }
 
     #[test]
     fn iupac_filter_uppercases_and_keeps_valid() {
@@ -1900,7 +2468,7 @@ mod tests {
         let b = buf(b"AAAAAAAAAA");
         let ann = Annotations::default();
         let clip = b"CCC";
-        let p = Preview::build(&b, &ann, &PendingEdit::Paste { pos: 4 }, Some(clip));
+        let p = Preview::build(&b, &ann, &PendingEdit::Paste { pos: 4, end: 4 }, Some(clip));
         let mut committed = b.clone();
         let mut cann = ann.clone();
         apply_splice(&mut committed, &mut cann, 4..4, clip);
@@ -1909,8 +2477,27 @@ mod tests {
         assert_eq!(p.added, Some((4, 7)));
         assert_eq!(p.deleted, None);
         assert!(matches!(
-            PendingEdit::Paste { pos: 4 }.to_request(ViewId(1)),
+            PendingEdit::Paste { pos: 4, end: 4 }.to_request(ViewId(1)),
             Some(ViewerRequest::Paste { pos: 4, .. })
+        ));
+    }
+
+    #[test]
+    fn pasting_over_a_selection_previews_and_commits_a_replacement() {
+        let b = buf(b"AAAATTTTAAAA");
+        let ann = Annotations::default();
+        let pe = PendingEdit::Paste { pos: 4, end: 8 };
+        let p = Preview::build(&b, &ann, &pe, Some(b"CCC"));
+        assert_eq!(p.text, b"AAAACCCAAAA", "the selected TTTT is replaced");
+        assert_eq!(p.added, Some((4, 7)));
+        assert!(matches!(
+            pe.to_request(ViewId(1)),
+            Some(ViewerRequest::Paste { pos: 4, end: Some(8), .. })
+        ));
+        // A bare caret is a plain insert.
+        assert!(matches!(
+            PendingEdit::Paste { pos: 4, end: 4 }.to_request(ViewId(1)),
+            Some(ViewerRequest::Paste { end: None, .. })
         ));
     }
 
@@ -1922,7 +2509,7 @@ mod tests {
         let b = buf(b"");
         let ann = Annotations::default();
         let clip = b"ATGC";
-        let pe = PendingEdit::Paste { pos: 0 };
+        let pe = PendingEdit::Paste { pos: 0, end: 0 };
         let p = Preview::build(&b, &ann, &pe, Some(clip));
         assert_eq!(p.text, b"ATGC");
         assert_eq!(p.added, Some((0, 4)));
@@ -1947,7 +2534,7 @@ mod tests {
         let b = buf(b"");
         let ann = Annotations::default();
         let clip = b"GG";
-        let p = Preview::build(&b, &ann, &PendingEdit::Paste { pos: 105 }, Some(clip));
+        let p = Preview::build(&b, &ann, &PendingEdit::Paste { pos: 105, end: 105 }, Some(clip));
         assert_eq!(p.text, b"GG");
         assert_eq!(p.added, Some((0, 2)));
     }
@@ -2017,7 +2604,7 @@ mod tests {
         view.pending = Some(PendingEdit::Cut { start: 3, end: 10 });
         assert_eq!(view.staged_summary(None).as_deref(), Some("Cut 7 bp"));
 
-        view.pending = Some(PendingEdit::Paste { pos: 4 });
+        view.pending = Some(PendingEdit::Paste { pos: 4, end: 4 });
         assert_eq!(
             view.staged_summary(Some(b"CCCCC")).as_deref(),
             Some("Paste 5 bp")

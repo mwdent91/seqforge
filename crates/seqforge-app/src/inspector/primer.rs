@@ -57,6 +57,9 @@ pub(super) struct PrimerDraft {
     /// recomputed in [`InspectorState::refresh`] (which has the template) whenever
     /// the draft is attached with a valid binding. `None` when floating/invalid.
     pub(super) anneal_tm: Option<f64>,
+    /// Bases of the annealing part that do not pair with the sequence under the footprint, and
+    /// how many there are: `None` for a floating draft. Set where `anneal_tm` is.
+    pub(super) mismatches: Option<(usize, usize)>,
     /// Transient state for the "Insert" tail-composition affordance (Phase 2.2a):
     /// the picked enzyme, an overhang buffer (Type IIs), a filler-bases buffer,
     /// and the last compose error. Never committed — drives the editor only.
@@ -74,7 +77,7 @@ pub(super) struct InsertState {
 
 impl PrimerDraft {
     /// Seed an edit draft from the projection row (`UpdatePrimer` on commit).
-    fn from_info(p: &PrimerInfo) -> Self {
+    pub(super) fn from_info(p: &PrimerInfo) -> Self {
         let (attached, start, end) = match &p.binding {
             Some(b) => (true, b.start, b.start + b.len),
             None => (false, 0, 0),
@@ -91,6 +94,7 @@ impl PrimerDraft {
             confirm_delete: false,
             qc_cache: None,
             anneal_tm: None,
+            mismatches: None,
             insert: InsertState::default(),
         }
     }
@@ -114,8 +118,26 @@ impl PrimerDraft {
             confirm_delete: false,
             qc_cache: None,
             anneal_tm: None,
+            mismatches: None,
             insert: InsertState::default(),
         }
+    }
+
+    /// The strand just changed between forward and reverse: a primer on the other strand is
+    /// the reverse complement of what lies under it, so turn the part that anneals round (the
+    /// footprint's length, counted from the 3' end) and leave a 5' tail alone. A draft with no
+    /// footprint is only a label and is left as it is.
+    pub(super) fn flip_oligo(&mut self) {
+        if !self.attached || self.start >= self.end {
+            return;
+        }
+        let bases: Vec<u8> = self.sequence.trim().bytes().collect();
+        let n = (self.end - self.start).min(bases.len());
+        let split = bases.len() - n;
+        let mut out = bases[..split].to_vec();
+        out.extend(seqforge_bio::reverse_complement(&bases[split..]));
+        self.sequence = String::from_utf8_lossy(&out).into_owned();
+        self.qc_cache = None;
     }
 
     /// A valid draft needs a non-empty oligo and (when attached) a non-empty
@@ -257,7 +279,7 @@ fn commit_primer_outcome(
 /// plus the gesture into edit mode. Returns `true` when the user asks to edit
 /// (Edit button; double-click is the other entry point). Enqueues its own
 /// site/rescan commands. Mirror of [`super::feature`]'s `feature_viewer`.
-fn primer_viewer(
+pub(super) fn primer_viewer(
     ui: &mut egui::Ui,
     p: &PrimerInfo,
     pending: &mut Vec<PendingCommand>,
@@ -366,7 +388,8 @@ fn insert_tools(ui: &mut egui::Ui, d: &mut PrimerDraft, theme: &Theme) {
         egui::ComboBox::from_id_salt(("primer_insert_enzyme", salt))
             .selected_text(selected)
             .show_ui(ui, |ui| {
-                for spec in enzyme_catalog() {
+                let f = crate::combo_filter::filter_box(ui, enzyme_catalog().len());
+                for spec in enzyme_catalog().iter().filter(|s| crate::combo_filter::matches(&f, &s.name)) {
                     ui.selectable_value(&mut d.insert.enzyme, spec.name.clone(), &spec.name);
                 }
             });
@@ -422,7 +445,11 @@ fn insert_tools(ui: &mut egui::Ui, d: &mut PrimerDraft, theme: &Theme) {
 /// is confirmed, else `None`. **Enter always commits the current primary action**
 /// (Save when editing, the delete when armed) — the canvas staging grammar.
 /// Carries a live Tm/%GC/self-structure QC readout off the draft oligo.
-fn primer_editor(ui: &mut egui::Ui, d: &mut PrimerDraft, theme: &Theme) -> Option<EditOutcome> {
+pub(super) fn primer_editor(
+    ui: &mut egui::Ui,
+    d: &mut PrimerDraft,
+    theme: &Theme,
+) -> Option<EditOutcome> {
     let mut outcome = None;
     let mut submit_on_enter = false;
     let grid_salt = d.id.map_or(0, |id| id.0.wrapping_add(1));
@@ -456,11 +483,19 @@ fn primer_editor(ui: &mut egui::Ui, d: &mut PrimerDraft, theme: &Theme) -> Optio
                 ui.end_row();
 
                 ui.label("Strand");
+                let strand_before = d.strand.clone();
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut d.strand, "+".into(), "+ fwd");
-                    ui.selectable_value(&mut d.strand, "-".into(), "− rev");
+                    ui.selectable_value(&mut d.strand, "+".into(), "+ fwd")
+                        .on_hover_text("The oligo is the top strand under the footprint");
+                    ui.selectable_value(&mut d.strand, "-".into(), "− rev")
+                        .on_hover_text("The oligo is the reverse complement of the top strand under the footprint");
                     ui.selectable_value(&mut d.strand, ".".into(), ". none");
                 });
+                // Choosing the other strand turns the annealing part round, so the oligo still
+                // matches the sequence it is bound to.
+                if matches!((strand_before.as_str(), d.strand.as_str()), ("+", "-") | ("-", "+")) {
+                    d.flip_oligo();
+                }
                 ui.end_row();
 
                 // Binding: an Attached ⇄ Floating toggle (③). Attaching seeds a
@@ -502,6 +537,28 @@ fn primer_editor(ui: &mut egui::Ui, d: &mut PrimerDraft, theme: &Theme) -> Optio
             d.qc_cache = None;
             ui.weak("Tm — · —% GC"); // nothing typed yet
         } else {
+            // An oligo that does not pair with the sequence under its footprint (most often it
+            // is the wrong way round for its strand) is said so, with the fix beside it.
+            if let Some((bad, n)) = d.mismatches.filter(|_| d.attached) {
+                if n > 0 && bad * 4 > n {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            format!(
+                                "{bad} of {n} bases do not pair with the sequence under the footprint on the {} strand.",
+                                if d.strand == "-" { "\u{2212}" } else { "+" }
+                            ),
+                        );
+                        if ui
+                            .small_button("Turn the oligo round")
+                            .on_hover_text("Reverse-complement the part that anneals (a 5' tail stays)")
+                            .clicked()
+                        {
+                            d.flip_oligo();
+                        }
+                    });
+                }
+            }
             // Anneal Tm (①) leads when the draft is attached — it's the number that
             // governs annealing to *this* footprint; self-Tm stays as context.
             let anneal = d.anneal_tm.filter(|_| d.attached);
@@ -610,6 +667,42 @@ pub(super) fn draft_anneal_tm(d: &PrimerDraft, workspace: &mut Workspace) -> Opt
             (d.end <= buf.text.len())
                 .then(|| seqforge_bio::anneal_tm(&d.sequence, &(d.start..d.end), strand, &buf.text))
                 .and_then(Result::ok)
+        })
+        .ok()
+        .flatten()
+}
+
+/// How many bases of a draft's annealing part (counted from its 3' end, the footprint's
+/// length) fail to pair with the sequence under its footprint, and how many there are. A forward
+/// oligo equals the top strand there, a reverse one its reverse complement. `None` when the
+/// draft is floating, unstranded, or the footprint is not on the sequence.
+pub(super) fn draft_mismatches(d: &PrimerDraft, workspace: &mut Workspace) -> Option<(usize, usize)> {
+    if !d.attached || d.start >= d.end {
+        return None;
+    }
+    let reverse = match d.strand.as_str() {
+        "+" => false,
+        "-" => true,
+        _ => return None,
+    };
+    let oligo: Vec<u8> = d.sequence.trim().bytes().map(|b| b.to_ascii_uppercase()).collect();
+    let n = (d.end - d.start).min(oligo.len());
+    if n == 0 {
+        return None;
+    }
+    let ann = &oligo[oligo.len() - n..];
+    workspace
+        .with_active_buffer(|_v, buf, _ann| {
+            let top = buf.text.get(d.start..d.end)?;
+            let top: Vec<u8> = top.iter().map(u8::to_ascii_uppercase).collect();
+            // The oligo's last `n` bases face the footprint's `n` bases nearest its 3' anchor:
+            // the end of the footprint for a forward primer, the start for a reverse one.
+            let want: Vec<u8> = if reverse {
+                seqforge_bio::reverse_complement(&top[..n])
+            } else {
+                top[top.len() - n..].to_vec()
+            };
+            Some((ann.iter().zip(&want).filter(|(a, b)| a != b).count(), n))
         })
         .ok()
         .flatten()
@@ -890,5 +983,84 @@ mod tests {
                 ..
             })
         ));
+    }
+    #[test]
+    fn choosing_the_other_strand_turns_the_annealing_part_round_and_keeps_a_tail() {
+        // Created from a selection: the oligo is the top strand under it.
+        let mut d = PrimerDraft::create("P".into(), "ATGCGT".into(), Some(Span::from_range(2..8)));
+        d.strand = "-".into();
+        d.flip_oligo();
+        assert_eq!(d.sequence, "ACGCAT", "a reverse primer is the reverse complement of the template");
+        d.strand = "+".into();
+        d.flip_oligo();
+        assert_eq!(d.sequence, "ATGCGT", "and back again");
+        // A 5' tail is not part of the annealing footprint, so it stays where it is.
+        let mut t = PrimerDraft::create("P".into(), "GGGATGCGT".into(), Some(Span::from_range(2..8)));
+        t.flip_oligo();
+        assert_eq!(t.sequence, "GGGACGCAT");
+        // No footprint: only a label, nothing is turned.
+        let mut f = PrimerDraft::create("P".into(), "ATGCGT".into(), None);
+        f.flip_oligo();
+        assert_eq!(f.sequence, "ATGCGT");
+    }
+}
+
+#[cfg(test)]
+mod strand_tests {
+    use super::*;
+    use seqforge_core::Topology;
+
+    fn key(k: egui::Key) -> egui::Event {
+        egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+    }
+
+    /// Drive the real editor with the keyboard: Tab to the "- rev" button and press Enter. The
+    /// oligo made from a selection is turned round with the strand.
+    #[test]
+    fn choosing_reverse_in_the_editor_turns_the_oligo_round() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        let mut d = PrimerDraft::create("P".into(), "ATGCGT".into(), Some(Span::from_range(2..8)));
+        let mut t = 0.0;
+        let mut frame = |ctx: &egui::Context, d: &mut PrimerDraft, events: Vec<egui::Event>| {
+            t += 0.05;
+            let input = egui::RawInput { time: Some(t), events, ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let _ = primer_editor(ui, d, &theme);
+                });
+            });
+        };
+        frame(&ctx, &mut d, vec![]);
+        frame(&ctx, &mut d, vec![]);
+        for _ in 0..3 {
+            frame(&ctx, &mut d, vec![key(egui::Key::Tab)]);
+            frame(&ctx, &mut d, vec![]);
+        }
+        frame(&ctx, &mut d, vec![key(egui::Key::Enter)]);
+        frame(&ctx, &mut d, vec![]);
+        assert_eq!(d.strand, "-");
+        assert_eq!(d.sequence, "ACGCAT");
+    }
+
+    /// An oligo that does not pair with the sequence under its footprint is counted, so the editor
+    /// can say so: a forward-sense oligo on the reverse strand is all mismatch until turned round.
+    #[test]
+    fn a_wrong_way_round_oligo_is_counted_and_turning_it_fixes_it() {
+        let mut ws = Workspace::default();
+        ws.new_buffer("t".into(), b"GGGGATGCGTCCCC".to_vec(), Topology::Linear);
+        let mut d = PrimerDraft::create("P".into(), "ATGCGT".into(), Some(Span::from_range(4..10)));
+        assert_eq!(draft_mismatches(&d, &mut ws), Some((0, 6)), "forward: the top strand pairs");
+        d.strand = "-".into();
+        let (bad, n) = draft_mismatches(&d, &mut ws).unwrap();
+        assert!(bad * 4 > n, "{bad} of {n}: forward-sense on the reverse strand does not pair");
+        d.flip_oligo();
+        assert_eq!(draft_mismatches(&d, &mut ws), Some((0, 6)), "turned round, it pairs");
+        // floating or unstranded: nothing to compare
+        d.attached = false;
+        assert_eq!(draft_mismatches(&d, &mut ws), None);
+        d.attached = true;
+        d.strand = ".".into();
+        assert_eq!(draft_mismatches(&d, &mut ws), None);
     }
 }

@@ -84,12 +84,12 @@ Each phase independently shippable; `build`/`test`/`clippy`/`fmt` green before t
   single `Vec<(Rect, Hit)>` + a `find_hit(hits, pos, extract)` resolver queried by variant
   in priority order (feature → search → cut → codon → seqpos). `Hit::Feature` still carries
   the within-frame positional index (→ `FeatureId` at click time; a later phase may carry
-  the id directly). Behaviour identical; test `find_hit_resolves_by_variant_then_order`.
+  the id directly). Behavior identical; test `find_hit_resolves_by_variant_then_order`.
 - [x] **T2 — `Track` trait + `TrackStack`.** *(Done.)* Split `viewer.rs` (~2940 lines)
   into `viewer/{mod,track,translation}.rs` + `viewer/tracks/{ruler,cut_sites,translation,
   sequence,features}.rs`. `track.rs` holds the `Track` trait (`block_height` / `paint` /
   `hit_rects`), `BlockCtx` (per-block read-only inputs), `BlockGeom` (per-track y0 + strand
-  offsets so connector tracks reach the sequence rows), `Style` (shared sizing/fonts/colours),
+  offsets so connector tracks reach the sequence rows), `Style` (shared sizing/fonts/colors),
   and `TrackStack` — one virtualized block loop that sums each track's `block_height` into
   its `y0`, then dispatches paint (z-order defers CutSites so its hover staple lands on top
   of the strands) / `hit_rects`. Position tracks Ruler, CutSites (labels + staples),
@@ -99,7 +99,7 @@ Each phase independently shippable; `build`/`test`/`clippy`/`fmt` green before t
   context menu) stays in `show()`, unchanged. New tests: co-location invariant
   (`features_hit_rect_equals_painted_bar_rect` — hit rect == `annot_bar_rect` paint uses)
   and `stack_block_height_equals_build_block_layouts` (Σ track heights + gap == layout
-  height). Behaviour identical; 85 app tests + clippy + fmt green.
+  height). Behavior identical; 85 app tests + clippy + fmt green.
   *Deviation from the sketch:* the Translation track keeps the **whole** band
   (frame + feature lanes) in T2; T3 moves `feature_lanes` out to the Features track.
 - [x] **T3 — Features track (composite) + C2.** *(Done.)* The Features track is now
@@ -112,7 +112,7 @@ Each phase independently shippable; `build`/`test`/`clippy`/`fmt` green before t
   feature (`feat_row_offsets` / `feat_band_h`, keyed on the memoized cache). Shared
   `paint_aa_lane` / `aa_codon_hits` helpers keep the codon outline + residue glyph + codon
   hit-rect identical between the two tracks (co-location preserved). Codon selection under a
-  feature moves with its sub-row. Behaviour otherwise identical; 82 app tests + clippy + fmt
+  feature moves with its sub-row. Behavior otherwise identical; 82 app tests + clippy + fmt
   green. **Lands editor 14e C2.**
 - [x] **T4 — Sequence track + decorations + retire monolith + perf.** *(Done.)* The
   Sequence-track strands + selection/cursor/search-wash/preview-diff decorations and the
