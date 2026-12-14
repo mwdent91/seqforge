@@ -183,6 +183,21 @@ pub fn unpack_folder_name(path: &Path, custom: Option<&str>) -> String {
     safe_name(&wanted, "unpacked")
 }
 
+/// Create (or reuse) the subfolder an unpack writes into; returns it and whether this call
+/// created it. An existing folder is added to; a plain file in its way gets a numbered folder.
+pub(crate) fn unpack_dir(path: &Path, location: &Path, folder: Option<&str>) -> Result<(PathBuf, bool), BioError> {
+    let base = unpack_folder_name(path, folder);
+    let mut dir = location.join(&base);
+    let mut n = 2;
+    while dir.exists() && !dir.is_dir() {
+        dir = location.join(format!("{base}_{n}"));
+        n += 1;
+    }
+    let created = !dir.exists();
+    fs::create_dir_all(&dir)?;
+    Ok((dir, created))
+}
+
 /// Split a multi-record FASTA into one file per record, inside a **subfolder** of
 /// `location`.
 ///
@@ -204,17 +219,7 @@ pub fn unpack_fasta(
     folder: Option<&str>,
 ) -> Result<Unpacked, BioError> {
     let records = read_fasta_records(path)?;
-    let base = unpack_folder_name(path, folder);
-
-    // An existing folder is added to; a plain file in its way gets a numbered folder instead.
-    let mut dir = location.join(&base);
-    let mut n = 2;
-    while dir.exists() && !dir.is_dir() {
-        dir = location.join(format!("{base}_{n}"));
-        n += 1;
-    }
-    let created = !dir.exists();
-    fs::create_dir_all(&dir)?;
+    let (dir, created) = unpack_dir(path, location, folder)?;
 
     let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut files = Vec::new();

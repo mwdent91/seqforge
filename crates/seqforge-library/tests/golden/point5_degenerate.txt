@@ -1,0 +1,6 @@
+ATGGKGAVCACCKCCAAACTGGTGRAGGAAGAATTCGYCCGCGATAAC
+A2 wanted=GV codon=GKG covers=GV off= stop=0.0000 codons=2
+S3 wanted=SNT codon=AVC covers=NST off= stop=0.0000 codons=3
+G5 wanted=AS codon=KCC covers=AS off= stop=0.0000 codons=2
+Q9 wanted=EK codon=RAG covers=EK off= stop=0.0000 codons=2
+A13 wanted=AV codon=GYC covers=AV off= stop=0.0000 codons=2

@@ -64,8 +64,8 @@ pub use reformat::{
     parse_edits as parse_reformat_edits, reformat as reformat_antibody,
 };
 pub use antibody_graft::{
-    Acceptor as GraftAcceptor, CdrSpan as GraftCdr, Graft, GraftParams, VernierPos, graft as graft_cdrs,
-    vernier_positions,
+    Acceptor as GraftAcceptor, CdrSpan as GraftCdr, Graft, GraftParams, LibraryPosition, VernierPos,
+    graft as graft_cdrs, library_positions, library_size, library_variant, vernier_positions,
 };
 pub use antibody_v::{ChainGermlines, Germline, Germlines, NumberedDomain, number_variable};
 pub use fc_mutations::{
@@ -223,7 +223,10 @@ pub fn save(buf: &Buffer, ann: &Annotations, path: &Path) -> Result<(), BioError
 }
 
 pub use export_files::{Exported, can_convert_to_native, convert_to_native, export_files, peptide_table_csv};
-pub use native::{DNA_EXTENSION, PROTEIN_EXTENSION, extension_for as native_extension_for, is_native_path};
+pub use native::{
+    DNA_EXTENSION, PROTEIN_EXTENSION, extension_for as native_extension_for, is_native_path, scan as scan_native,
+    unpack as unpack_native, write_many as write_native_many,
+};
 pub use peptide::{
     Bond, BondKind, Code, GroupDef, GroupKind, Library as PeptideLibrary, Peptide, Props as PeptideProps, Res,
     ResidueDef, PeptideRecord, Unpacked as UnpackedPeptides, format_features as format_peptide_features, format_look as format_peptide_look, Feature as PeptideFeature, formula_mass, join_records as join_peptide_records, parse_formula, residue_title,

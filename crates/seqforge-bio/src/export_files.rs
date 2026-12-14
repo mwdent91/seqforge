@@ -27,7 +27,7 @@ pub struct Exported {
 enum Format {
     Fasta,
     GenBank,
-    /// `.sfdna` / `.sfpro` by molecule (one record per file: batch only).
+    /// `.sfdna` / `.sfpro`: by molecule, one record per file; combined, one multi-sequence file.
     Native,
 }
 
@@ -100,19 +100,22 @@ fn read_records(path: &Path) -> Result<Vec<Rec>, BioError> {
             })
             .collect());
     }
-    let d = crate::load(path)?;
-    Ok(vec![Rec {
-        header: d.name.clone(),
-        name: d.name,
-        molecule: d.molecule,
-        bytes: d.sequence,
-        topology: d.topology,
-        ann: Annotations::from_parts(d.features, d.primers),
-    }])
+    let docs = if crate::is_native_path(path) { crate::native::load_all(path)? } else { vec![crate::load(path)?] };
+    Ok(docs
+        .into_iter()
+        .map(|d| Rec {
+            header: d.name.clone(),
+            name: d.name,
+            molecule: d.molecule,
+            bytes: d.sequence,
+            topology: d.topology,
+            ann: Annotations::from_parts(d.features, d.primers),
+        })
+        .collect())
 }
 
-/// Export `inputs`. With `combine`, `to` is the one file written (its extension picks FASTA or
-/// GenBank unless `format` says; peptides make a `.sfpep`, or a multi-sequence FASTA when `format` is
+/// Export `inputs`. With `combine`, `to` is the one file written (its extension picks FASTA, GenBank or
+/// a multi-sequence SeqForge file (`.sfdna` / `.sfpro`) unless `format` says; peptides make a `.sfpep`, or a multi-sequence FASTA when `format` is
 /// `genscript` (GenScript notation) or `seqforge` (SeqForge notation), or `to` ends in `.fasta`); without, `to` is a folder that
 /// gets one file per sequence in `format` (`fasta`, `genbank` or `native`; default `genbank`,
 /// which keeps the annotations), each named for what it holds and never over another file.
@@ -334,12 +337,21 @@ fn combine_all(
                         }
                     }
                     Format::GenBank => bytes.extend(crate::genbank::render(&r.buffer(), &r.ann)?),
-                    Format::Native => return Err(BioError::UnsupportedFormat("a native file holds one sequence: use fasta or genbank to combine".into())),
+                    // Native is written whole below, once every record is in hand.
+                    Format::Native => {}
                 }
                 n += 1;
             }
         }
-        (named(if fmt == Format::GenBank { "gb" } else { "fasta" }), bytes, n)
+        if fmt == Format::Native {
+            let bufs: Vec<(Buffer, &Annotations)> = seqs.iter().flat_map(|(_, recs)| recs).map(|r| (r.buffer(), &r.ann)).collect();
+            let all_protein = !bufs.is_empty() && bufs.iter().all(|(b, _)| b.molecule.is_protein());
+            let path = named(if all_protein { "sfpro" } else { "sfdna" });
+            let refs: Vec<(&Buffer, &Annotations)> = bufs.iter().map(|(b, a)| (b, *a)).collect();
+            (path.clone(), crate::native::render_many(&refs, &path)?.into_bytes(), n)
+        } else {
+            (named(if fmt == Format::GenBank { "gb" } else { "fasta" }), bytes, n)
+        }
     };
     if path.exists() && !overwrite {
         return Err(BioError::Write(format!("{}: already exists", path.display())));
@@ -374,6 +386,26 @@ mod tests {
         assert!(convert_to_native(&w[0]).is_err(), "already native");
         assert!(!can_convert_to_native(&dir.join("p.sfpep")));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A combined export in SeqForge format is one multi-sequence file that unpacks again.
+    #[test]
+    fn several_files_combine_into_one_native_file_that_unpacks() {
+        let d = std::env::temp_dir().join(format!("sf_combine_native_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.fasta"), ">a\nACGTACGT\n").unwrap();
+        std::fs::write(d.join("b.fasta"), ">b\nACGTTTGA\n>c\nACGGGGGA\n").unwrap();
+        let to = d.join("all.sfdna");
+        let lib = Library::builtin();
+        let r = export_files(&[d.join("a.fasta"), d.join("b.fasta")], &to, None, true, false, &lib).unwrap();
+        assert_eq!((r.records, r.written.clone()), (3, vec![to.clone()]));
+        assert_eq!(crate::scan_native(&to, 8).unwrap().names, ["a", "b", "c"]);
+        // A multi-sequence native file is itself a valid export input.
+        let again = d.join("again.fasta");
+        export_files(&[to.clone()], &again, None, true, false, &lib).unwrap();
+        assert_eq!(crate::scan_fasta(&again, 8).unwrap().count, 3);
+        std::fs::remove_dir_all(d).ok();
     }
 
     fn dir(name: &str) -> PathBuf {

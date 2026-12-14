@@ -8,6 +8,7 @@ members = [
     "crates/seqforge-session",
     "crates/seqforge-thermo",
     "crates/seqforge-fidelity",
+    "crates/seqforge-library",
 ]
 resolver = "2"
 
@@ -40,6 +41,11 @@ codegen-units = 1
 # The alignment and numbering code is dynamic programming over hundreds of residues; at the
 # default dev opt-level it is ~30x slower, which makes the ANARCI comparison test minutes long.
 [profile.dev.package.seqforge-bio]
+opt-level = 2
+
+# The library generator enumerates up to millions of sequences; calibrating its build time at
+# dev opt-level would be ~10x too slow to be meaningful.
+[profile.dev.package.seqforge-library]
 opt-level = 2
 
 # egui-file-dialog with a file type drop-down in its save mode (vendor/egui-file-dialog; the only change is

@@ -27,7 +27,7 @@ pub use commands::{
     DispatchError, DocInfo, EnzymeCountInfo, EnzymeListInfo, EnzymeOp, FeatureKindInfo,
     FidelityMatrixPreview, OrfInfo, PrimerInfo, ProteinPropsInfo, PrimerSiteInfo, PrimerState, ProductInfo,
     SiteChangeInfo, Target, TargetKind, ThemeInfo, UnresolvedSiteInfo, ViewerRequest,
-    AssemblyJunctionInfo, AssemblyPartInfo, AssemblyProductInfo, BatchSiteDocInfo, GraftAcceptorInfo, GraftCdrInfo, GraftVernierInfo, TraceAlignmentInfo, TraceProblemInfo, TraceReadInfo, DesignedFragmentInfo, DesignedPrimerInfo, PrimerSetInfo, ReverseDocInfo,
+    AssemblyJunctionInfo, AssemblyPartInfo, AssemblyProductInfo, BatchSiteDocInfo, GraftAcceptorInfo, GraftCdrInfo, GraftLibraryInfo, GraftLibrarySpec, GraftVernierInfo, TraceAlignmentInfo, TraceProblemInfo, TraceReadInfo, DesignedFragmentInfo, DesignedPrimerInfo, PrimerSetInfo, ReverseDocInfo,
     ViewerResponse, dispatch, hit_position, invert_selection, next_hit, rescan_if_stale,
 };
 pub use document::{

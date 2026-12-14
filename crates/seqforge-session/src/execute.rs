@@ -701,8 +701,12 @@ fn execute_verb(
                     .map(Path::to_path_buf)
                     .unwrap_or_else(|| std::path::PathBuf::from("."))
             });
-            let u = seqforge_bio::unpack_fasta(&input, &location, folder.as_deref())
-                .map_err(|e| DispatchError::BioError(e.to_string()))?;
+            let u = if seqforge_bio::is_native_path(&input) {
+                seqforge_bio::unpack_native(&input, &location, folder.as_deref())
+            } else {
+                seqforge_bio::unpack_fasta(&input, &location, folder.as_deref())
+            }
+            .map_err(|e| DispatchError::BioError(e.to_string()))?;
             let files: Vec<String> = u
                 .files
                 .iter()
@@ -1108,6 +1112,7 @@ fn execute_verb(
             name,
             build,
             out,
+            library,
             target,
         } => {
             let vid = resolve_view(ws, &target)?;
@@ -1127,6 +1132,7 @@ fn execute_verb(
                     name,
                     build,
                     out,
+                    library,
                 },
             )
         }

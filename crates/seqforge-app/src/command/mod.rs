@@ -286,6 +286,8 @@ pub enum AppCommand {
     OpenAssemblyWizard,
     /// Open the CDR Graft wizard (Tools menu), for the active protein.
     OpenCdrGraft,
+    /// Open the Library Generator wizard (Tools menu).
+    OpenLibraryGenerator,
     /// Open the Translate to Protein dialog (DNA → a new protein document).
     OpenTranslateToProtein,
     /// Bring an open alignment's tab to the front (placing it first if need be).
@@ -660,7 +662,7 @@ pub fn is_enabled(cmd: &AppCommand, state: &AppState) -> bool {
                 || layout::front_tab_close(state).is_some()
         }
         NextTab | PrevTab => count_view_tabs(state) >= 2,
-        CloseTab { .. } | CloseTabs { .. } | Quit => true,
+        CloseTab { .. } | CloseTabs { .. } | Quit | OpenLibraryGenerator => true,
         // Revert only makes sense for a file-backed buffer.
         RevertBuffer { .. } | OpenRevertConfirm { .. } => active_has_source_path(state),
         // Editor write-ops carry their own enablement so menus / keymap gray
@@ -1637,6 +1639,10 @@ pub fn apply<B: BioOps>(
                 .filter(|s| !s.is_cursor())
                 .map(|s| s.ordered());
             state.graft_wizard = Some(crate::graft_wizard::GraftWizard::new(sel));
+            Ok(None)
+        }
+        OpenLibraryGenerator => {
+            state.library_wizard = Some(crate::library_wizard::LibraryWizard::new());
             Ok(None)
         }
         OpenAssemblyWizard => {

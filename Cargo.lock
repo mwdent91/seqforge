@@ -3762,6 +3762,8 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "seqforge-bio",
  "seqforge-core",
+ "seqforge-library",
+ "seqforge-restriction",
  "seqforge-session",
  "serde",
  "serde_json",
@@ -3814,6 +3816,18 @@ dependencies = [
 [[package]]
 name = "seqforge-fidelity"
 version = "0.1.0"
+
+[[package]]
+name = "seqforge-library"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "seqforge-bio",
+ "seqforge-core",
+ "seqforge-restriction",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "seqforge-restriction"

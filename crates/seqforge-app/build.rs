@@ -8,6 +8,11 @@ fn main() {
         {
             let mut res = winresource::WindowsResource::new();
             res.set_icon("assets/icon.ico");
+            // What Task Manager, the taskbar hover card and file properties call the app.
+            res.set("ProductName", "SeqForge");
+            res.set("FileDescription", "SeqForge");
+            res.set("InternalName", "SeqForge");
+            res.set("OriginalFilename", "seqforge-app.exe");
             // A missing resource compiler must not stop the build: the app still runs, with the
             // window icon set at run time.
             if let Err(e) = res.compile() {

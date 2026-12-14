@@ -20,7 +20,9 @@
 //!   that would restore the donor's (`A71R`: the acceptor has Ala, the donor Arg, at Kabat 71).
 //!   Chosen back-mutations are applied.
 //!
-//! The library of every combination of back-mutations is deliberately not here.
+//! * The **back-mutant library** is every combination of the back-mutations that are possible
+//!   (the Vernier positions where the acceptor differs from the donor, outside the CDRs),
+//!   starting from the plain graft: see [`library_size`] and [`library_variant`].
 
 use crate::antibody_scheme::Scheme;
 use crate::antibody_v::{Germline, Germlines, NumberedDomain, number_variable};
@@ -95,6 +97,8 @@ pub struct VernierPos {
     pub in_cdr: bool,
     /// The donor's residue was put back.
     pub applied: bool,
+    /// The residue the acceptor germline has at this position (none where it has no residue).
+    pub germline: Option<u8>,
 }
 
 impl VernierPos {
@@ -102,6 +106,13 @@ impl VernierPos {
     pub fn back_mutation(&self) -> Option<String> {
         (self.acceptor != self.donor && !self.in_cdr)
             .then(|| format!("{}{}{}", self.acceptor as char, self.kabat, self.donor as char))
+    }
+
+    /// Inside a CDR the graft holds the donor's residue; this is the change to the germline's
+    /// (`Y32S`), when the germline has a different one.
+    pub fn cdr_mutation(&self) -> Option<String> {
+        let g = self.germline.filter(|g| self.in_cdr && *g != self.donor)?;
+        Some(format!("{}{}{}", self.donor as char, self.kabat, g as char))
     }
 }
 
@@ -134,6 +145,83 @@ const VERNIER_L: &[i32] = &[2, 4, 35, 36, 46, 47, 48, 49, 64, 66, 68, 69, 71, 98
 /// The Vernier positions of a chain type.
 pub fn vernier_positions(chain: char) -> &'static [i32] {
     if chain == 'H' { VERNIER_H } else { VERNIER_L }
+}
+
+/// Vernier positions named as `H71`, `L46` or `71`: the chain letter (if any) and the Kabat number.
+fn parse_positions(names: &[String]) -> Result<Vec<(Option<char>, i32)>, String> {
+    names
+        .iter()
+        .map(|t| {
+            let t = t.trim();
+            let (c, n) = match t.chars().next() {
+                Some(c) if c.is_ascii_alphabetic() => (Some(c.to_ascii_uppercase()), &t[1..]),
+                _ => (None, t),
+            };
+            n.trim()
+                .parse::<i32>()
+                .map(|n| (c, n))
+                .map_err(|_| format!("cannot read the back-mutation position {t:?}: use H71, L46 or 71"))
+        })
+        .collect()
+}
+
+/// A position a back-mutant library varies: where it sits and what the two residues are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryPosition {
+    /// Offset in the sequence the library is made of.
+    pub offset: usize,
+    /// The residue the plain graft has there, and the one a variant puts in its place.
+    pub base: u8,
+    pub alt: u8,
+    /// The change, `A71R`.
+    pub mutation: String,
+}
+
+/// The positions a back-mutant library varies: the Vernier positions where a back-mutation is
+/// possible (the acceptor differs from the donor, outside the CDRs) except those in `exclude`
+/// (`H71`, `L46` or `71`). With `cdrs`, the Vernier positions inside a CDR too: there a variant
+/// puts the germline's residue in place of the donor's. In sequence order, offsets in the grafted
+/// domain.
+pub fn library_positions(g: &Graft, exclude: &[String], cdrs: bool) -> Result<Vec<LibraryPosition>, String> {
+    let skip = parse_positions(exclude)?;
+    let mut out: Vec<LibraryPosition> = g
+        .vernier
+        .iter()
+        .filter(|v| !skip.iter().any(|(c, n)| *n == v.kabat && c.is_none_or(|c| v.label.starts_with(c))))
+        .filter_map(|v| {
+            if v.in_cdr {
+                let alt = v.germline.filter(|_| cdrs)?;
+                let mutation = v.cdr_mutation()?;
+                Some(LibraryPosition { offset: v.offset, base: v.donor, alt, mutation })
+            } else {
+                let mutation = v.back_mutation()?;
+                Some(LibraryPosition { offset: v.offset, base: v.acceptor, alt: v.donor, mutation })
+            }
+        })
+        .collect();
+    out.sort_by_key(|p| p.offset);
+    Ok(out)
+}
+
+/// How many variants `n` varied positions make: every combination, the plain graft included.
+pub fn library_size(n: usize) -> u64 {
+    if n >= 63 { u64::MAX } else { 1u64 << n }
+}
+
+/// Variant number `index` (0 is the plain graft) of the library over `base`: bit `j` of `index`
+/// makes the change at `positions[j]`. Returns the sequence and its mutations, `plain` when there
+/// are none, joined by `,`.
+pub fn library_variant(base: &[u8], positions: &[LibraryPosition], index: u64) -> (Vec<u8>, String) {
+    let mut seq = base.to_vec();
+    let mut muts: Vec<&str> = Vec::new();
+    for (j, p) in positions.iter().enumerate() {
+        if j < 64 && index >> j & 1 == 1 {
+            seq[p.offset] = p.alt;
+            muts.push(&p.mutation);
+        }
+    }
+    let label = if muts.is_empty() { "plain".to_string() } else { muts.join(",") };
+    (seq, label)
 }
 
 fn pos_text(num: i32, ins: &str) -> String {
@@ -339,18 +427,7 @@ pub fn graft(g: &Germlines, seq: &[u8], p: &GraftParams) -> Result<Graft, String
     }
 
     // The Vernier zone, and the back-mutations asked for.
-    let wanted: Vec<(Option<char>, i32)> = p
-        .back_mutate
-        .iter()
-        .map(|t| {
-            let t = t.trim();
-            let (c, n) = match t.chars().next() {
-                Some(c) if c.is_ascii_alphabetic() => (Some(c.to_ascii_uppercase()), &t[1..]),
-                _ => (None, t),
-            };
-            n.trim().parse::<i32>().map(|n| (c, n)).map_err(|_| format!("cannot read the back-mutation position {t:?}: use H71, L46 or 71"))
-        })
-        .collect::<Result<_, _>>()?;
+    let wanted = parse_positions(&p.back_mutate)?;
     let letter = if chain == 'H' { 'H' } else { 'L' };
     let mut vernier: Vec<VernierPos> = Vec::new();
     for (i, r) in res.iter().enumerate() {
@@ -364,6 +441,15 @@ pub fn graft(g: &Germlines, seq: &[u8], p: &GraftParams) -> Result<Graft, String
         if applied {
             grafted[i] = r.residue;
         }
+        let germline = if r.imgt.1.trim().is_empty() {
+            if r.imgt.0 >= 118 {
+                chosen_j.and_then(|j| j.at(r.imgt.0))
+            } else {
+                chosen_v.at(r.imgt.0).or_else(|| chosen_j.and_then(|j| j.at(r.imgt.0)))
+            }
+        } else {
+            None
+        };
         vernier.push(VernierPos {
             label: format!("{letter}{}", r.kabat.0),
             offset: i,
@@ -374,6 +460,7 @@ pub fn graft(g: &Germlines, seq: &[u8], p: &GraftParams) -> Result<Graft, String
             kept: grafted[i],
             in_cdr,
             applied,
+            germline,
         });
     }
     for (c, n) in &wanted {
@@ -480,6 +567,42 @@ mod tests {
         let r3 = graft(g, &seq, &GraftParams { back_mutate: vec!["999".into()], ..Default::default() }).unwrap();
         assert!(r3.warnings.iter().any(|w| w.contains("999")));
         assert!(graft(g, &seq, &GraftParams { back_mutate: vec!["x".into()], ..Default::default() }).is_err());
+    }
+
+    #[test]
+    fn the_library_is_every_combination_of_the_possible_back_mutations() {
+        let g = Germlines::builtin();
+        let (seq, _) = donor(g);
+        let r = graft(g, &seq, &GraftParams { scheme: Scheme::Kabat, ..Default::default() }).unwrap();
+        let all = library_positions(&r, &[], false).unwrap();
+        let possible = r.vernier.iter().filter(|v| v.back_mutation().is_some()).count();
+        assert_eq!(all.len(), possible);
+        assert!(all.len() >= 2 && all.windows(2).all(|w| w[0].offset < w[1].offset));
+        assert_eq!(library_size(all.len()), 1u64 << all.len());
+        // excluding a position (by label, or by bare number) leaves it out
+        let first = &r.vernier.iter().find(|v| v.back_mutation().is_some()).unwrap().label;
+        assert_eq!(library_positions(&r, std::slice::from_ref(first), false).unwrap().len(), all.len() - 1);
+        assert_eq!(library_positions(&r, &[first[1..].to_string()], false).unwrap().len(), all.len() - 1);
+        assert!(library_positions(&r, &["x".to_string()], false).is_err());
+        // every index is a different sequence; 0 is the plain graft, the last has every donor residue
+        let mut seen = std::collections::HashSet::new();
+        for i in 0..library_size(all.len()) {
+            let (s, _) = library_variant(&r.grafted, &all, i);
+            assert!(seen.insert(s), "variant {i} repeats");
+        }
+        let (plain, label) = library_variant(&r.grafted, &all, 0);
+        assert_eq!((plain, label.as_str()), (r.grafted.clone(), "plain"));
+        let (full, label) = library_variant(&r.grafted, &all, library_size(all.len()) - 1);
+        assert!(all.iter().all(|p| full[p.offset] == p.alt));
+        assert_eq!(label.split(',').count(), all.len());
+        // with the CDRs in, a Vernier position inside a CDR varies donor <-> germline
+        let with_cdrs = library_positions(&r, &[], true).unwrap();
+        let cdr_changes = r.vernier.iter().filter(|v| v.cdr_mutation().is_some()).count();
+        assert_eq!(with_cdrs.len(), all.len() + cdr_changes);
+        for p in with_cdrs.iter().filter(|p| !all.contains(p)) {
+            assert_eq!(r.grafted[p.offset], p.base, "the plain graft holds the donor's residue");
+            assert_ne!(p.base, p.alt);
+        }
     }
 
     #[test]

@@ -502,7 +502,9 @@ pub fn clear_sites_batch(
                 }
             };
             let mut info = doc_info(name, &planned);
-            if !planned.edits.is_empty() && !p.dry_run {
+            // Every file gets a copy in the output folder, even one with nothing to change,
+            // so the folder is a complete cleaned set.
+            if !p.dry_run {
                 let dest = p.out_dir.as_ref().expect("checked above").join(&rel);
                 let mut buf = seqforge_core::Buffer::new(
                     doc.name.clone(),
@@ -889,7 +891,9 @@ AAAAAAAAAAAA
         let copy = std::fs::read_to_string(out.join("a.fasta")).unwrap();
         assert!(!copy.contains("GAATTC"), "{copy}");
         assert!(std::fs::read_to_string(dir.join("a.fasta")).unwrap().contains("GAATTC"));
-        assert!(!out.join("b.fasta").exists(), "a file with no site gets no copy");
+        let b = docs.iter().find(|d| d.name == "b.fasta").unwrap();
+        assert!(b.out.is_some() && b.bases_changed == 0, "a file with no site still gets a copy");
+        assert!(out.join("b.fasta").exists());
 
         // a dry run writes nothing; the output folder may not be the source folder
         let _ = std::fs::remove_dir_all(&out);

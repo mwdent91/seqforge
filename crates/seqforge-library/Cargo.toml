@@ -1,0 +1,16 @@
+[package]
+name = "seqforge-library"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# The headless engine behind the Library Generator wizard: site-saturation and point-mutation
+# libraries from a protein or nucleotide template. It must stay free of any GUI crate (egui,
+# eframe, ...); `tests/no_gui.rs` checks that.
+[dependencies]
+seqforge-core = { path = "../seqforge-core" }
+seqforge-bio = { path = "../seqforge-bio" }
+seqforge-restriction = { path = "../seqforge-restriction" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+flate2 = "1"

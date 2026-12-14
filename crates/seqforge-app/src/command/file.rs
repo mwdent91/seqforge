@@ -59,8 +59,14 @@ pub(super) fn apply_open_file<B: BioOps>(
     // A FASTA with several records can't be opened as one document. Rather than
     // erroring, offer to unpack it into a folder of single-sequence files (and
     // show that folder). Nothing is opened or added to recents until then.
-    if seqforge_bio::is_fasta_path(&path)
-        && let Ok(scan) = seqforge_bio::scan_fasta(&path, UNPACK_PREVIEW_NAMES)
+    let scan = if seqforge_bio::is_native_path(&path) {
+        seqforge_bio::scan_native(&path, UNPACK_PREVIEW_NAMES).ok()
+    } else if seqforge_bio::is_fasta_path(&path) {
+        seqforge_bio::scan_fasta(&path, UNPACK_PREVIEW_NAMES).ok()
+    } else {
+        None
+    };
+    if let Some(scan) = scan
         && scan.count > 1
     {
         return open_unpack_prompt(state, path, scan);

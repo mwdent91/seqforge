@@ -227,7 +227,7 @@ impl Optimize {
     }
 
     /// The optimizer's options, with the avoided enzymes looked up (a typo is an error).
-    fn options(&self, ws: &Workspace) -> Result<seqforge_bio::CodonOptimizeOptions, DispatchError> {
+    pub(crate) fn options(&self, ws: &Workspace) -> Result<seqforge_bio::CodonOptimizeOptions, DispatchError> {
         if let Some(g) = self.gc_target {
             if !(0.0..=100.0).contains(&g) {
                 return Err(invalid(format!("the GC target {g} must be between 0 and 100 percent")));

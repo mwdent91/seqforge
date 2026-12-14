@@ -51,6 +51,7 @@ mod settings_dialog;
 mod settings_preview;
 mod assembly_wizard;
 mod graft_wizard;
+mod library_wizard;
 mod primer_design_dialog;
 mod site_clean_dialog;
 mod socket;
@@ -63,7 +64,7 @@ mod viewer;
 use clap::Parser;
 
 #[derive(Parser)]
-#[command(name = "seqforge-app", about = "SeqForge sequence viewer")]
+#[command(name = "SeqForge", about = "SeqForge sequence viewer")]
 struct Args {
     /// Install the bundled `seqforge` CLI to PATH and exit.
     /// On Unix, symlinks into /usr/local/bin or ~/.local/bin.
@@ -125,7 +126,9 @@ fn main() -> eframe::Result {
 
     let files = args.files;
     // The window, taskbar and Alt-Tab icon.
-    let mut viewport = egui::ViewportBuilder::default();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("SeqForge")
+        .with_app_id("SeqForge");
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")) {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }

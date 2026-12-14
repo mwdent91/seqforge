@@ -25,8 +25,8 @@ use crate::BioError;
 pub const DNA_EXTENSION: &str = "sfdna";
 /// The extension of a protein file.
 pub const PROTEIN_EXTENSION: &str = "sfpro";
-/// What the files say they are in `format`.
-const VERSION: u32 = 1;
+/// The newest file version this reads (1 = one sequence, 2 = a `records` list).
+const VERSION: u32 = 2;
 
 /// Whether `path` is a SeqForge sequence file (`.sfdna` or `.sfpro`).
 pub fn is_native_path(path: &Path) -> bool {
@@ -40,10 +40,9 @@ pub fn extension_for(molecule: Molecule) -> &'static str {
     if molecule.is_protein() { PROTEIN_EXTENSION } else { DNA_EXTENSION }
 }
 
+/// One sequence of a native file, with everything needed to rebuild its document.
 #[derive(Serialize, Deserialize)]
-struct NativeFile {
-    format: String,
-    version: u32,
+struct NativeRecord {
     name: String,
     #[serde(default)]
     molecule: Molecule,
@@ -58,39 +57,25 @@ struct NativeFile {
     look: Option<String>,
 }
 
-/// Read a `.sfdna` / `.sfpro` file.
-pub fn load(path: &Path) -> Result<Document, BioError> {
-    let text = std::fs::read_to_string(path)?;
-    let f: NativeFile = serde_json::from_str(&text).map_err(|e| BioError::UnsupportedFormat(format!("not a SeqForge sequence file: {e}")))?;
-    if f.format != DNA_EXTENSION && f.format != PROTEIN_EXTENSION {
-        return Err(BioError::UnsupportedFormat(format!("not a SeqForge sequence file (format {:?})", f.format)));
-    }
-    if f.version > VERSION {
-        return Err(BioError::UnsupportedFormat(format!(
-            "this file is version {} of the SeqForge format; this SeqForge reads up to {VERSION}",
-            f.version
-        )));
-    }
-    if f.sequence.is_empty() {
-        return Err(BioError::EmptyFile);
-    }
-    Ok(Document {
-        name: f.name,
-        molecule: f.molecule,
-        sequence: f.sequence.bytes().map(|b| b.to_ascii_uppercase()).collect(),
-        topology: f.topology,
-        features: f.features,
-        primers: f.primers,
-        source_path: Some(path.to_path_buf()),
-        look: f.look,
-    })
+/// A single-sequence file (version 1): the record's fields sit at the top level.
+#[derive(Serialize, Deserialize)]
+struct NativeFile {
+    format: String,
+    version: u32,
+    #[serde(flatten)]
+    rec: NativeRecord,
 }
 
-/// Write a buffer and its annotations as a `.sfdna` / `.sfpro` file.
-pub fn write(buf: &Buffer, ann: &Annotations, path: &Path) -> Result<(), BioError> {
-    let f = NativeFile {
-        format: extension_for(buf.molecule).to_string(),
-        version: VERSION,
+/// A multi-sequence file (version 2): the same records, in a `records` list.
+#[derive(Serialize, Deserialize)]
+struct NativeMulti {
+    format: String,
+    version: u32,
+    records: Vec<NativeRecord>,
+}
+
+fn record_of(buf: &Buffer, ann: &Annotations) -> NativeRecord {
+    NativeRecord {
         name: buf.name.clone(),
         molecule: buf.molecule,
         topology: buf.topology,
@@ -98,10 +83,167 @@ pub fn write(buf: &Buffer, ann: &Annotations, path: &Path) -> Result<(), BioErro
         features: ann.iter().cloned().collect(),
         primers: ann.primers().cloned().collect(),
         look: ann.look.clone(),
-    };
-    let json = serde_json::to_string_pretty(&f).map_err(|e| BioError::Write(e.to_string()))?;
+    }
+}
+
+fn document_of(rec: NativeRecord, path: &Path) -> Document {
+    Document {
+        name: rec.name,
+        molecule: rec.molecule,
+        sequence: rec.sequence.bytes().map(|b| b.to_ascii_uppercase()).collect(),
+        topology: rec.topology,
+        features: rec.features,
+        primers: rec.primers,
+        source_path: Some(path.to_path_buf()),
+        look: rec.look,
+    }
+}
+
+fn check_header(format: &str, version: u32) -> Result<(), BioError> {
+    if format != DNA_EXTENSION && format != PROTEIN_EXTENSION {
+        return Err(BioError::UnsupportedFormat(format!("not a SeqForge sequence file (format {format:?})")));
+    }
+    if version > VERSION {
+        return Err(BioError::UnsupportedFormat(format!(
+            "this file is version {version} of the SeqForge format; this SeqForge reads up to {VERSION}"
+        )));
+    }
+    Ok(())
+}
+
+/// Every record of a native file, single or multi-sequence.
+fn read_records(path: &Path) -> Result<Vec<NativeRecord>, BioError> {
+    let text = std::fs::read_to_string(path)?;
+    let bad = |e: serde_json::Error| BioError::UnsupportedFormat(format!("not a SeqForge sequence file: {e}"));
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(bad)?;
+    if value.get("records").is_some() {
+        let m: NativeMulti = serde_json::from_value(value).map_err(bad)?;
+        check_header(&m.format, m.version)?;
+        Ok(m.records)
+    } else {
+        let f: NativeFile = serde_json::from_value(value).map_err(bad)?;
+        check_header(&f.format, f.version)?;
+        Ok(vec![f.rec])
+    }
+}
+
+/// Read a `.sfdna` / `.sfpro` file that holds one sequence. A multi-sequence file is refused
+/// with a pointer to unpacking it (the app offers to on opening; or `seqforge unpack-fasta`).
+pub fn load(path: &Path) -> Result<Document, BioError> {
+    let mut records = read_records(path)?;
+    if records.len() > 1 {
+        return Err(BioError::UnsupportedFormat(format!(
+            "{} holds {} sequences ({:?}, {:?}, …); SeqForge reads one sequence per file — unpack it first \
+             (opening it in the app offers to; or `seqforge unpack-fasta`)",
+            path.display(),
+            records.len(),
+            records[0].name,
+            records[1].name
+        )));
+    }
+    let rec = records.pop().ok_or(BioError::EmptyFile)?;
+    if rec.sequence.is_empty() {
+        return Err(BioError::EmptyFile);
+    }
+    Ok(document_of(rec, path))
+}
+
+/// How many sequences a native file holds, and the first few names.
+pub fn scan(path: &Path, max_names: usize) -> Result<crate::fasta::FastaScan, BioError> {
+    let records = read_records(path)?;
+    if records.is_empty() {
+        return Err(BioError::EmptyFile);
+    }
+    Ok(crate::fasta::FastaScan {
+        count: records.len(),
+        names: records.iter().take(max_names).map(|r| r.name.clone()).collect(),
+    })
+}
+
+fn write_json<T: Serialize>(value: &T, path: &Path) -> Result<(), BioError> {
+    let json = serde_json::to_string_pretty(value).map_err(|e| BioError::Write(e.to_string()))?;
     std::fs::write(path, json)?;
     Ok(())
+}
+
+/// Write a buffer and its annotations as a `.sfdna` / `.sfpro` file.
+pub fn write(buf: &Buffer, ann: &Annotations, path: &Path) -> Result<(), BioError> {
+    let f = NativeFile { format: extension_for(buf.molecule).to_string(), version: 1, rec: record_of(buf, ann) };
+    write_json(&f, path)
+}
+
+/// Write several documents as one multi-sequence native file. The extension is the caller's
+/// (`path`); records of either molecule may share a file.
+pub fn write_many(docs: &[(&Buffer, &Annotations)], path: &Path) -> Result<(), BioError> {
+    let json = render_many(docs, path)?;
+    std::fs::write(path, json)?;
+    Ok(())
+}
+
+/// The text [`write_many`] would write to `path` (whose extension names the format).
+pub fn render_many(docs: &[(&Buffer, &Annotations)], path: &Path) -> Result<String, BioError> {
+    if docs.is_empty() {
+        return Err(BioError::EmptyFile);
+    }
+    let format = match path.extension().and_then(|e| e.to_str()) {
+        Some(e) if e.eq_ignore_ascii_case(PROTEIN_EXTENSION) => PROTEIN_EXTENSION,
+        _ => DNA_EXTENSION,
+    };
+    let m = NativeMulti {
+        format: format.to_string(),
+        version: VERSION,
+        records: docs.iter().map(|(b, a)| record_of(b, a)).collect(),
+    };
+    serde_json::to_string_pretty(&m).map_err(|e| BioError::Write(e.to_string()))
+}
+
+/// Every non-empty sequence of a native file as a document, however many it holds.
+pub fn load_all(path: &Path) -> Result<Vec<Document>, BioError> {
+    let docs: Vec<Document> = read_records(path)?
+        .into_iter()
+        .filter(|r| !r.sequence.is_empty())
+        .map(|r| document_of(r, path))
+        .collect();
+    if docs.is_empty() {
+        return Err(BioError::EmptyFile);
+    }
+    Ok(docs)
+}
+
+/// Split a multi-sequence native file into one file per record, inside a subfolder of `location`
+/// (named like [`crate::unpack_fasta`]'s: the file's own name, an existing folder is added to, and
+/// nothing is ever overwritten). Each file is a single-sequence `.sfdna` / `.sfpro` by its own molecule.
+pub fn unpack(path: &Path, location: &Path, folder: Option<&str>) -> Result<crate::fasta::Unpacked, BioError> {
+    let records = read_records(path)?;
+    let (dir, created) = crate::fasta::unpack_dir(path, location, folder)?;
+    let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let (mut files, mut skipped) = (Vec::new(), Vec::new());
+    for (i, rec) in records.into_iter().enumerate() {
+        let fallback = format!("sequence_{}", i + 1);
+        if rec.sequence.is_empty() {
+            skipped.push(if rec.name.is_empty() { fallback } else { rec.name });
+            continue;
+        }
+        let ext = extension_for(rec.molecule);
+        let stem = crate::fasta::safe_name(&rec.name, &fallback);
+        let mut file_name = format!("{stem}.{ext}");
+        let mut k = 2;
+        while taken.contains(&file_name.to_ascii_lowercase()) || dir.join(&file_name).exists() {
+            file_name = format!("{stem}_{k}.{ext}");
+            k += 1;
+        }
+        taken.insert(file_name.to_ascii_lowercase());
+        let target = dir.join(&file_name);
+        write_json(&NativeFile { format: ext.to_string(), version: 1, rec }, &target)?;
+        files.push(target);
+    }
+    if files.is_empty() {
+        if created {
+            let _ = std::fs::remove_dir(&dir);
+        }
+        return Err(BioError::EmptyFile);
+    }
+    Ok(crate::fasta::Unpacked { dir, files, skipped })
 }
 
 #[cfg(test)]
@@ -178,6 +320,38 @@ mod tests {
         assert!(load(&bad).is_err());
         std::fs::write(&bad, r#"{"format":"sfdna","version":99,"name":"x","topology":"Linear","sequence":"AC"}"#).unwrap();
         assert!(load(&bad).unwrap_err().to_string().contains("version 99"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_multi_sequence_file_scans_unpacks_and_refuses_to_load_whole() {
+        let dir = std::env::temp_dir().join(format!("sf_native_multi_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = Buffer::new("a".into(), None, b"ATGCATGC".to_vec(), Topology::Circular);
+        let b = Buffer::new("b".into(), None, b"MKV".to_vec(), Topology::Linear).with_molecule(Molecule::Protein);
+        let (ann_a, ann_b) = (Annotations::default(), Annotations::default());
+        let path = dir.join("set.sfdna");
+        write_many(&[(&a, &ann_a), (&b, &ann_b)], &path).unwrap();
+
+        let s = scan(&path, 8).unwrap();
+        assert_eq!(s.count, 2);
+        assert_eq!(s.names, ["a", "b"]);
+        assert!(load(&path).unwrap_err().to_string().contains("holds 2 sequences"));
+
+        let u = unpack(&path, &dir, None).unwrap();
+        assert_eq!(u.dir, dir.join("set"));
+        let names: Vec<_> = u.files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["a.sfdna", "b.sfpro"]);
+        assert_eq!(load(&u.files[0]).unwrap().topology, Topology::Circular);
+        assert_eq!(load(&u.files[1]).unwrap().sequence, b"MKV");
+        // Unpacking again adds, never overwrites.
+        let again = unpack(&path, &dir, None).unwrap();
+        assert!(again.files.iter().all(|f| f.file_name().unwrap().to_string_lossy().contains("_2")));
+
+        // A one-record `records` file still loads as a single document.
+        write_many(&[(&a, &ann_a)], &path).unwrap();
+        assert_eq!(load(&path).unwrap().name, "a");
         std::fs::remove_dir_all(dir).ok();
     }
 }

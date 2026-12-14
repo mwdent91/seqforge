@@ -103,10 +103,19 @@ pub fn save_sequence(dialog: FileDialog, protein: bool) -> FileDialog {
     all_files(d).default_file_filter(default)
 }
 
-/// For exporting several sequences into one file: FASTA or GenBank (FASTA is the default).
+/// For exporting several sequences into one file: FASTA, GenBank, or a multi-sequence SeqForge file
+/// (FASTA is the default).
 pub fn export_combined(dialog: FileDialog) -> FileDialog {
     let d = add(dialog, "FASTA (.fasta)", FASTA);
     let d = add(d, "GenBank (.gb)", GENBANK);
+    let d = add(d, "SeqForge DNA, several sequences (.sfdna)", NATIVE_DNA);
+    let d = add(d, "SeqForge protein, several sequences (.sfpro)", NATIVE_PROTEIN);
+    all_files(d).default_file_filter("FASTA (.fasta)")
+}
+
+/// For saving a library of sequences: a multi-sequence FASTA.
+pub fn save_fasta(dialog: FileDialog) -> FileDialog {
+    let d = add(dialog, "FASTA (.fasta)", FASTA);
     all_files(d).default_file_filter("FASTA (.fasta)")
 }
 

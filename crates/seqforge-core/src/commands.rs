@@ -1887,6 +1887,11 @@ pub enum ViewerRequest {
         #[arg(long)]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         out: Option<PathBuf>,
+        /// The back-mutant library (`--library FILE`): every combination of the Vernier
+        /// back-mutations, as a multi-sequence FASTA.
+        #[command(flatten)]
+        #[serde(flatten)]
+        library: GraftLibrarySpec,
         #[command(flatten)]
         #[serde(flatten)]
         target: Target,
@@ -4089,6 +4094,9 @@ pub enum ViewerResponse {
         built: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         out: Option<String>,
+        /// The back-mutant library, when one was written.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library: Option<GraftLibraryInfo>,
     },
     /// `AssemblyDesign` — the parts, junctions, primers and product of a designed assembly.
     AssemblyDesigned {
@@ -4646,6 +4654,68 @@ pub struct GraftVernierInfo {
     pub in_cdr: bool,
     /// The donor's residue was put back.
     pub applied: bool,
+    /// Inside a CDR: the change to the acceptor germline's residue (`Y32S`), when it differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cdr_mutation: Option<String>,
+}
+
+/// `cdr-graft --library`: the back-mutant library to write. Every field is optional; the
+/// library is written only when `file` is given.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, clap::Args)]
+pub struct GraftLibrarySpec {
+    /// Write every combination of the Vernier back-mutations (the plain graft included) as a
+    /// multi-sequence FASTA to this file. A back-mutation applied with `--back-mutate` is
+    /// ignored here: the library starts from the plain graft.
+    #[arg(long = "library", value_name = "FILE")]
+    #[serde(default, rename = "library", skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
+    /// `protein` (default) or `dna` (each variant reverse-translated).
+    #[arg(long = "library-kind")]
+    #[serde(default, rename = "library_kind", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Leave this Vernier position out of the library (repeatable): `H71`, `L46`, `71`.
+    #[arg(long = "library-exclude")]
+    #[serde(default, rename = "library_exclude", skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+    /// DNA library: a codon table name or NCBI taxon ID (default `human`).
+    #[arg(long = "library-table")]
+    #[serde(default, rename = "library_table", skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
+    /// Vary the Vernier positions inside a CDR too: a variant puts the acceptor germline's residue
+    /// in place of the donor's.
+    #[arg(long = "library-cdrs")]
+    #[serde(default, rename = "library_cdrs", skip_serializing_if = "std::ops::Not::not")]
+    pub cdrs: bool,
+    /// DNA library: `most` (default), `least`, `weighted` or `random`.
+    #[arg(long = "library-method")]
+    #[serde(default, rename = "library_method", skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    /// DNA library: leave these restriction sites out (enzyme names); a variant that cannot
+    /// avoid them is skipped.
+    #[arg(long = "library-avoid-sites")]
+    #[serde(default, rename = "library_avoid_sites", skip_serializing_if = "Option::is_none")]
+    pub avoid_sites: Option<String>,
+    /// DNA library: leave out the sites of the enzymes in this saved list.
+    #[arg(long = "library-avoid-list")]
+    #[serde(default, rename = "library_avoid_list", skip_serializing_if = "Option::is_none")]
+    pub avoid_list: Option<String>,
+}
+
+/// What `cdr-graft --library` wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraftLibraryInfo {
+    pub path: String,
+    /// The table beside it saying which mutations each numbered sequence has (`.tsv`).
+    pub mapping: String,
+    /// `protein` or `dna`.
+    pub kind: String,
+    /// The changes the library varies (`A71R`; `Y32S` inside a CDR).
+    pub varied: Vec<String>,
+    /// How many variants the positions make (2 to the power of how many are varied).
+    pub size: u64,
+    pub written: u64,
+    /// DNA variants left out because an avoided site could not be removed.
+    pub skipped: u64,
 }
 
 /// One part of a designed assembly.

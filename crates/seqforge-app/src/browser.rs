@@ -311,7 +311,7 @@ fn row_menu(response: &egui::Response, path: &Path, is_file: bool, show_ext: boo
                 ui,
                 acts,
                 "Export as One File\u{2026}",
-                "Write every selected sequence into one multi-record FASTA or GenBank file (peptides into one .sfpep); the export-files verb with --combine",
+                "Write every selected sequence into one multi-record FASTA, GenBank or SeqForge (.sfdna / .sfpro) file (peptides into one .sfpep); the export-files verb with --combine",
                 Act::ExportOne(multi.to_vec()),
             );
             item(

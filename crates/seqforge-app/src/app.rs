@@ -266,6 +266,8 @@ pub struct AppState {
     pub(crate) assembly_wizard: Option<crate::assembly_wizard::AssemblyWizard>,
     /// The CDR Graft wizard.
     pub(crate) graft_wizard: Option<crate::graft_wizard::GraftWizard>,
+    /// The Library Generator wizard (Tools menu), while open.
+    pub(crate) library_wizard: Option<crate::library_wizard::LibraryWizard>,
     /// The alignment whose tab was last in front (the Inspector's Alignment tab follows it);
     /// cleared when a sequence tab comes to the front.
     pub(crate) pane_alignment: Option<seqforge_core::AlignId>,
@@ -434,6 +436,7 @@ impl Default for AppState {
             primer_design_dialog: None,
             assembly_wizard: None,
             graft_wizard: None,
+            library_wizard: None,
             pane_alignment: None,
             hidden_right: None,
             reverse_report: None,
@@ -1468,6 +1471,13 @@ impl SeqForgeApp {
                 crate::protein_dialogs::Outcome::Run(req) => {
                     enqueue(&mut self.state, AppCommand::Viewer(*req));
                 }
+            }
+        }
+        if let Some(mut wizard) = self.state.library_wizard.take() {
+            let env = crate::library_wizard::LibraryEnv::collect(&mut self.state);
+            match wizard.show(ctx, &env) {
+                crate::protein_dialogs::Outcome::Keep => self.state.library_wizard = Some(wizard),
+                _ => {}
             }
         }
         if let Some(mut dialog) = self.state.graft_wizard.take() {
@@ -3086,6 +3096,14 @@ impl eframe::App for SeqForgeApp {
                         .clicked()
                     {
                         menu_cmds.push(AppCommand::OpenReformat);
+                        ui.close_menu();
+                    }
+                    if ui
+                        .add(egui::Button::new("Library Generator\u{2026}"))
+                        .on_hover_text("Build a site-saturation or point-mutation library from a protein or nucleotide template: a degenerate sequence, or every sequence as multi-FASTA, with a statistics file")
+                        .clicked()
+                    {
+                        menu_cmds.push(AppCommand::OpenLibraryGenerator);
                         ui.close_menu();
                     }
                     if ui
