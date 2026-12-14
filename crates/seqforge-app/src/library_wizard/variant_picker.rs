@@ -14,11 +14,13 @@ pub struct VariantPicker {
     pub targets: Vec<usize>,
     pub selected: BTreeSet<u8>,
     pub include_wt: bool,
+    /// Drawn at least once: a click that opened it must not also count as a click away from it.
+    pub shown: bool,
 }
 
 impl VariantPicker {
     pub fn new(targets: Vec<usize>, selected: &[u8], include_wt: bool) -> VariantPicker {
-        VariantPicker { targets, selected: selected.iter().copied().collect(), include_wt }
+        VariantPicker { targets, selected: selected.iter().copied().collect(), include_wt, shown: false }
     }
 }
 
@@ -46,7 +48,7 @@ impl LibraryWizard {
             [one] => format!("Variants at {}{}", t.protein[*one] as char, one + 1),
             many => format!("Variants at {} positions", many.len()),
         };
-        crate::modal::fixed(ctx, "Choose variants", egui::vec2(480.0, 470.0)).collapsible(false).show(ctx, |ui| {
+        let shown = crate::modal::fixed(ctx, "Choose variants", egui::vec2(480.0, 470.0)).collapsible(false).show(ctx, |ui| {
             ui.label(RichText::new(title).strong());
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -103,6 +105,14 @@ impl LibraryWizard {
                 }
             });
         });
+        // A click anywhere outside the dialog, or Escape, dismisses it.
+        if let Some(r) = shown {
+            let away = p.shown && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|pos| !r.response.rect.contains(pos)));
+            if away || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                cancel = true;
+            }
+            p.shown = true;
+        }
         if apply {
             for (&pos, &wt) in p.targets.iter().zip(&wts) {
                 let variants: Vec<u8> = p.selected.iter().copied().collect();

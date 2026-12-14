@@ -1477,7 +1477,8 @@ impl SeqForgeApp {
             let env = crate::library_wizard::LibraryEnv::collect(&mut self.state);
             match wizard.show(ctx, &env) {
                 crate::protein_dialogs::Outcome::Keep => self.state.library_wizard = Some(wizard),
-                _ => {}
+                crate::protein_dialogs::Outcome::Close => {}
+                crate::protein_dialogs::Outcome::Run(req) => enqueue(&mut self.state, AppCommand::Viewer(*req)),
             }
         }
         if let Some(mut dialog) = self.state.graft_wizard.take() {

@@ -57,3 +57,33 @@ pub(crate) fn err<T>(msg: impl Into<String>) -> Result<T, LibError> {
 
 /// A count that can be astronomically large (a 10-site NNK library has 10^15 members).
 pub type Count = u128;
+
+/// A number with thousands separators.
+pub fn thousands(n: Count) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Counts up to 1000 in full; anything larger in scientific notation (`1.05e6`, `2.5e12`), with
+/// trailing zeros dropped from the mantissa. One rule for every count shown.
+pub fn count_words(n: Count) -> String {
+    if n <= 1000 {
+        return n.to_string();
+    }
+    let s = format!("{:.2e}", n as f64);
+    let (mant, exp) = s.split_once('e').unwrap_or((&s, "0"));
+    let mant = if mant.contains('.') { mant.trim_end_matches('0').trim_end_matches('.') } else { mant };
+    format!("{mant}e{exp}")
+}
+
+/// `count_words` for a count held as a decimal string (the JSON form); other text is untouched.
+pub fn count_words_str(s: &str) -> String {
+    s.parse::<Count>().map_or_else(|_| s.to_string(), count_words)
+}

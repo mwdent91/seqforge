@@ -101,7 +101,7 @@ impl LibraryWizard {
                     crate::file_filters::save_fasta(egui_file_dialog::FileDialog::new())
                 }
                 .default_file_name(&name);
-                if let Some(dir) = self.out_path.as_deref().and_then(std::path::Path::parent).or(self.last_dir.as_deref()) {
+                if let Some(dir) = self.out_path.as_deref().and_then(std::path::Path::parent).or(Some(self.default_dir.as_path()).filter(|d| !d.as_os_str().is_empty())) {
                     dlg = dlg.initial_directory(dir.to_path_buf());
                 }
                 dlg.save_file();

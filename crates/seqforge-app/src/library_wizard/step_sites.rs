@@ -4,7 +4,6 @@
 use std::collections::BTreeSet;
 
 use egui::{Color32, RichText, Ui};
-use seqforge_library::genetic::triplet;
 use seqforge_library::sites::{LibraryType, Site, parse_positions};
 
 use super::seq_view::SeqView;
@@ -24,10 +23,27 @@ impl LibraryWizard {
                 "Click a residue to choose its variants."
             });
         });
+        if !self.tracks.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label("Antibody numbering");
+                let before = self.view_scheme;
+                let text = self.view_scheme.map_or("None", |i| self.tracks[i].scheme.as_str()).to_string();
+                egui::ComboBox::from_id_salt("libgen_view_scheme").selected_text(text).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.view_scheme, None, "None");
+                    for (i, t) in self.tracks.iter().enumerate() {
+                        ui.selectable_value(&mut self.view_scheme, Some(i), t.scheme.as_str());
+                    }
+                });
+                if self.view_scheme != before {
+                    self.apply_view_scheme();
+                }
+                ui.weak("also sets the CDR boundaries shown");
+            });
+        }
         let in_table: BTreeSet<usize> = self.sites.iter().map(|s| s.pos).collect();
         let click = egui::Frame::group(ui.style())
             .show(ui, |ui| {
-                SeqView { template: &t, tracks: &self.tracks, cdr: &self.cdr_band, in_table: &in_table, selected: &self.selection }.show(ui)
+                SeqView { template: &t, tracks: self.view_scheme.map_or(&[][..], |i| std::slice::from_ref(&self.tracks[i])), cdr: &self.cdr_band, in_table: &in_table, selected: &self.selection }.show(ui)
             })
             .inner;
         if let Some(c) = click {
@@ -124,14 +140,20 @@ impl LibraryWizard {
         let point = self.library_type == LibraryType::Point;
         let mut remove: Option<usize> = None;
         let mut edit: Option<usize> = None;
-        egui::Grid::new("libgen_site_table").striped(true).num_columns(6).spacing([18.0, 4.0]).show(ui, |ui| {
-            for h in ["Position", "Antibody numbering", "WT", if point { "Variants" } else { "Scheme" }, "Diversity", ""] {
-                ui.label(RichText::new(h).strong());
+        egui::Grid::new("libgen_site_table").striped(true).num_columns(if point { 6 } else { 4 }).spacing([18.0, 4.0]).show(ui, |ui| {
+            // Saturation positions carry no codon scheme or diversity yet: that is chosen on the
+            // next step. Point libraries choose their variants here.
+            let headers: &[&str] = if point { &["Position", "Antibody numbering", "WT", "Variants", "Diversity", ""] } else { &["Position", "Antibody numbering", "WT", ""] };
+            for h in headers {
+                ui.label(RichText::new(*h).strong());
             }
             ui.end_row();
             for s in &self.sites {
                 ui.label(RichText::new(format!("{}{}", s.wt as char, s.pos + 1)).monospace());
-                ui.label(s.numbering.iter().map(|(a, b)| format!("{a} {b}")).collect::<Vec<_>>().join(", "));
+                ui.label(match self.view_scheme.map(|i| self.tracks[i].scheme.as_str()) {
+                    Some(name) => s.numbering.iter().find(|(a, _)| a == name).map_or(String::new(), |(_, b)| b.clone()),
+                    None => String::new(),
+                });
                 ui.label(RichText::new((s.wt as char).to_string()).monospace());
                 if point {
                     let text: String = s.choices().iter().map(|&a| a as char).collect::<String>();
@@ -139,18 +161,6 @@ impl LibraryWizard {
                         edit = Some(s.pos);
                     }
                     ui.label(format!("{}{}", s.choices().len(), if s.include_wt { " (with WT)" } else { "" }));
-                } else {
-                    let code = s.scheme.clone().unwrap_or_else(|| self.saturation_default.clone());
-                    ui.label(RichText::new(&code).monospace());
-                    match triplet(&code) {
-                        Some(t) => {
-                            let aa = seqforge_library::genetic::aa_list(t.residues).into_iter().filter(|&a| a != b'*').count();
-                            ui.label(format!("{} nt / {} aa", t.codons.len(), aa));
-                        }
-                        None => {
-                            ui.colored_label(Color32::from_rgb(220, 100, 80), "invalid");
-                        }
-                    }
                 }
                 if ui.small_button(egui_phosphor::regular::TRASH).on_hover_text("Remove this position").clicked() {
                     remove = Some(s.pos);
@@ -166,11 +176,9 @@ impl LibraryWizard {
             self.open_picker(vec![pos]);
         }
         ui.add_space(4.0);
-        let total_aa: u128 = if point {
-            self.sites.iter().fold(1u128, |a, s| a.saturating_mul(s.choices().len().max(1) as u128))
-        } else {
-            self.derived.sat.as_ref().map_or(0, |s| s.protein_diversity as u128)
-        };
-        ui.weak(format!("Combined protein-level diversity: {}", count_words(total_aa)));
+        if point {
+            let total_aa: u128 = self.sites.iter().fold(1u128, |a, s| a.saturating_mul(s.choices().len().max(1) as u128));
+            ui.weak(format!("Combined protein-level diversity: {}", count_words(total_aa)));
+        }
     }
 }

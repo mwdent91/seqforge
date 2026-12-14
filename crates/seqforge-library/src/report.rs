@@ -392,17 +392,17 @@ impl Report {
         let d = &self.diversity;
         let _ = writeln!(s, "Diversity");
         if let Some(x) = &d.protein_intended {
-            let _ = writeln!(s, "  protein (intended):   {x}");
+            let _ = writeln!(s, "  protein (intended):   {}", crate::count_words_str(x));
         }
         if let Some(x) = &d.protein_actual {
-            let _ = writeln!(s, "  protein (encoded):    {x}");
+            let _ = writeln!(s, "  protein (encoded):    {}", crate::count_words_str(x));
         }
         if let Some(x) = &d.nucleotide {
-            let _ = writeln!(s, "  nucleotide:           {x}");
+            let _ = writeln!(s, "  nucleotide:           {}", crate::count_words_str(x));
         }
-        let _ = writeln!(s, "  sequences written:    {}", d.sequence_count);
+        let _ = writeln!(s, "  sequences written:    {}", crate::count_words_str(&d.sequence_count));
         if let Some(x) = &d.output_bytes {
-            let _ = writeln!(s, "  output size (bytes):  {x}");
+            let _ = writeln!(s, "  output size (bytes):  {}", crate::count_words_str(x));
         }
         if let Some(x) = &self.saturation {
             let _ = writeln!(s);
@@ -413,7 +413,7 @@ impl Report {
             let _ = writeln!(s, "  achievable mean:      {:.3} to {:.3}", x.achievable_mean_range.0, x.achievable_mean_range.1);
             let _ = writeln!(s, "  stop-free clones:     {:.2}%", x.stop_free_fraction * 100.0);
             let _ = writeln!(s, "  parental clones:      {:.4}%", x.parental_fraction * 100.0);
-            let _ = writeln!(s, "  clones for {}x depth: {:.0}", x.coverage_depth, x.clones_for_depth);
+            let _ = writeln!(s, "  clones for {}x depth: {}", x.coverage_depth, crate::count_words(x.clones_for_depth.ceil() as crate::Count));
             let _ = writeln!(s, "  substitutions per clone:");
             for (k, p) in x.substitution_distribution.iter().enumerate() {
                 let _ = writeln!(s, "    {k:>2}: {:.4}%", p * 100.0);
@@ -458,7 +458,7 @@ impl Report {
             let _ = writeln!(s);
             let _ = writeln!(s, "Build");
             let _ = writeln!(s, "  duration:             {:.1} s", b.seconds);
-            let _ = writeln!(s, "  records written:      {}", b.records_written);
+            let _ = writeln!(s, "  records written:      {}", crate::count_words_str(&b.records_written));
             if b.cancelled {
                 let _ = writeln!(s, "  CANCELLED — {} records were written{}", b.records_written, if b.partial_file_kept { "; the partial file was kept" } else { "; the partial file was deleted" });
             }

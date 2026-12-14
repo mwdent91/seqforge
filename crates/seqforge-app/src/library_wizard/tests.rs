@@ -6,6 +6,7 @@ fn env() -> LibraryEnv {
         records: vec![RecordSource { name: "tpl".into(), protein: false, text: seq, cds: Vec::new() }],
         active: Some(0),
         tables: seqforge_bio::builtin_codon_tables(),
+        save_dir: std::env::temp_dir(),
     }
 }
 
@@ -113,6 +114,7 @@ fn antibody_numbering_tracks_are_found_and_addressable() {
         records: vec![RecordSource { name: "VH".into(), protein: true, text: vh.clone(), cds: Vec::new() }],
         active: Some(0),
         tables: seqforge_bio::builtin_codon_tables(),
+        save_dir: std::env::temp_dir(),
     };
     let ctx = egui::Context::default();
     let mut w = LibraryWizard::new();

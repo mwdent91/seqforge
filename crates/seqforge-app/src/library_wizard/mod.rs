@@ -75,6 +75,8 @@ pub struct LibraryEnv {
     pub records: Vec<RecordSource>,
     pub active: Option<usize>,
     pub tables: Vec<CodonTable>,
+    /// Where a new library is saved by default: the folder open in the Files pane, else Documents.
+    pub save_dir: PathBuf,
 }
 
 impl LibraryEnv {
@@ -119,6 +121,12 @@ impl LibraryEnv {
                 cds,
             });
         }
+        env.save_dir = state
+            .browser
+            .save_dir()
+            .or_else(|| directories::UserDirs::new().and_then(|u| u.document_dir().map(PathBuf::from)))
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
         let (ws, _) = state.session();
         env.tables = seqforge_session::codon::tables(ws).into_iter().map(|(t, _)| t).collect();
         env
@@ -249,7 +257,12 @@ pub struct LibraryWizard {
     pub(crate) loaded: Loaded,
     pub(crate) template: Result<Template, String>,
     pub(crate) tracks: Vec<NumberingTrack>,
+    /// CDR band of the scheme being viewed (see `view_scheme`).
     pub(crate) cdr_band: Vec<Option<u8>>,
+    /// One CDR band per entry of `tracks`: each scheme draws its CDR boundaries differently.
+    pub(crate) cdr_bands: Vec<Vec<Option<u8>>>,
+    /// Index into `tracks` of the numbering scheme shown, or `None` for plain residue numbers.
+    pub(crate) view_scheme: Option<usize>,
     pub(crate) template_key: u64,
     pub(crate) pending: Option<Pending>,
     pub(crate) first_frame: bool,
@@ -286,7 +299,8 @@ pub struct LibraryWizard {
     pub(crate) out_path: Option<PathBuf>,
     pub(crate) save_dialog: Option<FileDialog>,
     pub(crate) open_dialog: Option<FileDialog>,
-    pub(crate) last_dir: Option<PathBuf>,
+    /// Default save folder, refreshed from the app each frame.
+    pub(crate) default_dir: PathBuf,
     pub(crate) confirm_large: bool,
     // run
     pub(crate) derived: Derived,
@@ -296,24 +310,6 @@ pub struct LibraryWizard {
 }
 
 const REV_SCHEMES: [&str; 4] = ["Most frequent", "Random (uniform)", "Weighted random (host usage)", "Weighted random, minimum usage"];
-
-fn state_file() -> PathBuf {
-    seqforge_session::enzyme_lists::config_dir().join("library_wizard.json")
-}
-
-fn load_last_dir() -> Option<PathBuf> {
-    let text = std::fs::read_to_string(state_file()).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    v.get("last_dir")?.as_str().map(PathBuf::from).filter(|p| p.is_dir())
-}
-
-fn save_last_dir(dir: &std::path::Path) {
-    let f = state_file();
-    if let Some(parent) = f.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(f, serde_json::json!({ "last_dir": dir.to_string_lossy() }).to_string());
-}
 
 impl LibraryWizard {
     pub fn new() -> Self {
@@ -333,6 +329,8 @@ impl LibraryWizard {
             template: Err("no template".into()),
             tracks: Vec::new(),
             cdr_band: Vec::new(),
+            cdr_bands: Vec::new(),
+            view_scheme: None,
             template_key: 0,
             pending: None,
             first_frame: true,
@@ -366,7 +364,7 @@ impl LibraryWizard {
             out_path: None,
             save_dialog: None,
             open_dialog: None,
-            last_dir: load_last_dir(),
+            default_dir: PathBuf::new(),
             confirm_large: false,
             derived: Derived::default(),
             job: None,
@@ -498,14 +496,13 @@ impl LibraryWizard {
 
     fn compute_numbering(&mut self) {
         self.tracks.clear();
+        self.cdr_bands.clear();
         self.cdr_band.clear();
         let Ok(t) = &self.template else { return };
         if t.n_residues() < 20 || t.n_residues() > 900 {
             return;
         }
         let n = t.n_residues();
-        self.cdr_band = vec![None; n];
-        let mut band_set = false;
         for (scheme, label) in [("imgt", "IMGT"), ("kabat", "Kabat"), ("chothia", "Chothia"), ("martin", "Martin"), ("aho", "AHo")] {
             let Ok((stretches, residues)) = seqforge_session::numbering::compute(&t.protein, Some(&format!("{scheme}-v")), None, None) else {
                 continue;
@@ -514,19 +511,31 @@ impl LibraryWizard {
                 continue;
             }
             let mut labels = vec![None; n];
+            let mut band = vec![None; n];
             for r in &residues {
                 if r.index < n {
                     labels[r.index] = Some(r.label.clone());
-                    if !band_set {
-                        if let Some(k) = r.region.strip_prefix("CDR").and_then(|k| k.parse::<u8>().ok()) {
-                            self.cdr_band[r.index] = Some(k);
-                        }
-                    }
+                    band[r.index] = r.region.strip_prefix("CDR").and_then(|k| k.parse::<u8>().ok());
                 }
             }
-            band_set = true;
             self.tracks.push(NumberingTrack { scheme: label.into(), labels });
+            self.cdr_bands.push(band);
         }
+        // Keep the chosen scheme across rebuilds when it still exists; otherwise start on the first.
+        self.view_scheme = match self.view_scheme {
+            Some(i) if i < self.tracks.len() => Some(i),
+            _ if self.tracks.is_empty() => None,
+            _ => Some(0),
+        };
+        self.apply_view_scheme();
+    }
+
+    /// Point `cdr_band` at the CDR boundaries of the scheme being viewed.
+    pub(crate) fn apply_view_scheme(&mut self) {
+        self.cdr_band = match self.view_scheme.and_then(|i| self.cdr_bands.get(i)) {
+            Some(b) => b.clone(),
+            None => Vec::new(),
+        };
     }
 
     /// Add a position to the table (replacing one already there).
@@ -664,17 +673,13 @@ impl LibraryWizard {
             (OutputMode::Full, false) => "fasta",
             (OutputMode::Full, true) => "fasta.gz",
         };
-        let dir = self.last_dir.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+        let dir = self.default_dir.clone();
         self.out_path = Some(dir.join(format!("{stem}_library.{ext}")));
     }
 
     /// Start writing the library.
     fn build(&mut self) {
         let (Some(path), Ok(template)) = (self.out_path.clone(), self.template.clone()) else { return };
-        if let Some(dir) = path.parent() {
-            self.last_dir = Some(dir.to_path_buf());
-            save_last_dir(dir);
-        }
         let Some(spec) = self.derived.spec.clone() else { return };
         let o = self.output_options();
         match self.output {
@@ -771,6 +776,7 @@ impl LibraryWizard {
     // ── the window ───────────────────────────────────────────────────────────────────────────
 
     pub fn show(&mut self, ctx: &egui::Context, env: &LibraryEnv) -> Outcome {
+        self.default_dir = env.save_dir.clone();
         self.refresh_template(env);
         self.recompute(env);
         self.poll_job(ctx);
@@ -823,6 +829,13 @@ impl LibraryWizard {
         }
         if do_build {
             self.build();
+            // A degenerate sequence is written at once: open it like any new file and leave.
+            // (A full library is only saved: it is a multi-sequence file, which is not opened.)
+            if self.output == OutputMode::Degenerate && self.job.is_none() {
+                if let Some(path) = self.finished.as_ref().filter(|f| f.error.is_none()).and_then(|f| f.library.clone()) {
+                    return Outcome::Run(Box::new(seqforge_core::ViewerRequest::Open { path }));
+                }
+            }
         }
         if !open || close {
             if let Some(j) = &self.job {
@@ -887,10 +900,6 @@ impl LibraryWizard {
                 Step::Progress => {
                     if self.job.is_none() && ui.button("Close").clicked() {
                         *close = true;
-                    }
-                    if self.job.is_none() && ui.button("New library").clicked() {
-                        self.step = Step::Review;
-                        self.finished = None;
                     }
                 }
                 _ => {
@@ -1024,23 +1033,7 @@ impl Default for LibraryWizard {
     }
 }
 
-/// A number with thousands separators.
-pub(crate) fn thousands(n: Count) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
-/// A large count briefly (`1.0e15` past a trillion).
-pub(crate) fn count_words(n: Count) -> String {
-    if n < 1_000_000_000_000 { thousands(n) } else { format!("{:.2e}", n as f64) }
-}
+pub(crate) use seqforge_library::{count_words, thousands};
 
 #[cfg(test)]
 mod tests;
