@@ -59,6 +59,7 @@ mod tab_select;
 mod tabs;
 mod terminal;
 mod ui_icon;
+mod update_check;
 mod viewer;
 
 use clap::Parser;

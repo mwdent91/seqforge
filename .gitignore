@@ -10,3 +10,6 @@ examples/
 # crates/seqforge-restriction/src/enzymes_generated.rs is the source of truth.
 # Refresh it manually with `codegen -- --fetch` (see that crate's README).
 crates/seqforge-restriction/data/
+
+# Release builds (installer/seqforge.iss, .github/workflows/release.yml).
+/dist/

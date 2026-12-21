@@ -30,6 +30,8 @@ arboard = { version = "3", default-features = false }
 interprocess = "2.4.4"
 trash = "5.2.9"
 # Peptide snapshots: write the captured picture as PNG or JPEG.
+# Help → Check for Updates: the latest GitHub release (same client seqforge-session uses).
+ureq = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 # The Windows executable's own icon (Explorer, the Start menu, a pinned taskbar button).

@@ -158,6 +158,8 @@ pub struct AppState {
     /// pick. Discriminates the save-mode dialog from an open-mode one in the
     /// shared file-dialog pick handler. Cleared on pick or cancel.
     pub(crate) pending_save_as: Option<ViewId>,
+    /// The check for a newer SeqForge release (Help → Check for Updates…).
+    pub(crate) update: crate::update_check::UpdateCheck,
     /// Set while the Save dialog for an alignment is open: which alignment, and in what
     /// format (`sfaln`, `fasta`, `clustal`). Cleared on pick or cancel.
     pub(crate) pending_align_save: Option<(seqforge_core::AlignId, String)>,
@@ -398,6 +400,7 @@ impl Default for AppState {
             tab_select: Default::default(),
             clipboard: crate::clipboard::ClipboardState::default(),
             pending_save_as: None,
+            update: Default::default(),
             pending_align_save: None,
             peptides: Default::default(),
             pane_peptide: None,
@@ -693,6 +696,10 @@ impl SeqForgeApp {
                 .pending_commands
                 .push((AppCommand::OpenFile(path), None));
         }
+
+        // Quietly ask GitHub whether a newer release is out (release builds only; after the
+        // environment set-up above, which must happen before other threads start).
+        state.update.start(false, &cc.egui_ctx);
 
         Self { state }
     }
@@ -2477,6 +2484,9 @@ impl eframe::App for SeqForgeApp {
         let key_config = self.state.config.clone();
         let keys = &key_config.keybindings;
         let menu_info = menus::MenuInfo::of(&self.state);
+        let update_available = self.state.update.available.clone();
+        let update_busy = self.state.update.busy();
+        let mut check_for_updates = false;
         egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("File", |ui| {
@@ -3216,6 +3226,31 @@ impl eframe::App for SeqForgeApp {
                     if ui.button("About").clicked() {
                         ui.close_menu();
                     }
+                    ui.separator();
+                    if let Some(release) = &update_available {
+                        if ui
+                            .button(format!("Download SeqForge {}…", release.version))
+                            .on_hover_text(&release.url)
+                            .clicked()
+                        {
+                            ctx.open_url(egui::OpenUrl::new_tab(&release.url));
+                            ui.close_menu();
+                        }
+                    }
+                    let can_check = crate::update_check::UpdateCheck::enabled() && !update_busy;
+                    if ui
+                        .add_enabled(can_check, egui::Button::new("Check for Updates…"))
+                        .on_disabled_hover_text(if update_busy {
+                            "Checking…"
+                        } else {
+                            "Only release builds check for updates"
+                        })
+                        .clicked()
+                    {
+                        check_for_updates = true;
+                        ui.close_menu();
+                    }
+                    ui.weak(format!("Version {}", crate::update_check::CURRENT));
                 });
                 // Minimize or restore the left pane (Files) and the right pane (Inspector and Minimap),
                 // each with its own button: the right one at the far right, the left one beside it.
@@ -3264,6 +3299,9 @@ impl eframe::App for SeqForgeApp {
         });
         for c in menu_cmds {
             enqueue(&mut self.state, c);
+        }
+        if check_for_updates {
+            self.state.update.start(true, ctx);
         }
 
         // ── Status bar ────────────────────────────────────────────────────────
@@ -3845,6 +3883,25 @@ impl eframe::App for SeqForgeApp {
         // ── Toast notifications ───────────────────────────────────────────────
         if let Some(m) = self.state.browser.notice.take() {
             self.state.toasts.info(m);
+        }
+        use crate::update_check::{CURRENT, Outcome};
+        match self.state.update.poll() {
+            Some(Outcome::Newer(r)) => {
+                self.state
+                    .toasts
+                    .info(format!(
+                        "SeqForge {} is available (you have {CURRENT}). Help → Download SeqForge {}… gets it.",
+                        r.version, r.version
+                    ))
+                    .duration(Some(std::time::Duration::from_secs(15)));
+            }
+            Some(Outcome::UpToDate) => {
+                self.state.toasts.success(format!("SeqForge {CURRENT} is the latest version."));
+            }
+            Some(Outcome::Failed(e)) => {
+                self.state.toasts.warning(format!("Could not check for updates: {e}"));
+            }
+            None => {}
         }
         self.state.toasts.show(ctx);
     }

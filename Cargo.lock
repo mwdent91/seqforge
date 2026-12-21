@@ -3769,6 +3769,7 @@ dependencies = [
  "serde_json",
  "toml 0.8.23",
  "trash",
+ "ureq",
  "walkdir",
  "windows-sys 0.59.0",
  "winreg",

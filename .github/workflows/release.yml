@@ -1,0 +1,100 @@
+name: Release
+
+# Push a version tag (`git tag v0.2.0 && git push origin v0.2.0`) to build the Windows installer
+# and a portable zip and publish them as a GitHub Release. The tag must match the `version` in
+# crates/seqforge-app/Cargo.toml.
+#
+# Run it by hand (Actions → Release → Run workflow) to build the same files without publishing
+# anything: they are attached to the run as an artifact, to try out first.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # create the release and upload its files
+
+env:
+  CARGO_TERM_COLOR: always
+  # The app checks this repository's latest release on startup (see update_check.rs).
+  SEQFORGE_UPDATE_REPO: ${{ github.repository }}
+
+jobs:
+  windows:
+    name: Build Windows installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.95.0
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: release-${{ runner.os }}-cargo-
+
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          $line = Select-String -Path crates/seqforge-app/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $version = $line.Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            Write-Error "Tag $env:GITHUB_REF_NAME does not match seqforge-app version $version. Bump crates/seqforge-app/Cargo.toml or retag as v$version."
+            exit 1
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Build
+        run: cargo build --release --locked -p seqforge-app -p seqforge-cli
+
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          New-Item -ItemType Directory -Force dist/SeqForge | Out-Null
+          Copy-Item target/release/seqforge-app.exe, target/release/seqforge.exe dist/SeqForge/
+          Copy-Item LICENSE, NOTICE dist/SeqForge/
+          Compress-Archive -Path dist/SeqForge -DestinationPath "dist/SeqForge-$v-windows-x64-portable.zip"
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" `
+            "/DAppVersion=${{ steps.version.outputs.version }}" `
+            "/DRepoUrl=${{ github.server_url }}/${{ github.repository }}" `
+            installer/seqforge.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Attach to the run (manual runs)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SeqForge-${{ steps.version.outputs.version }}-windows
+          path: |
+            dist/*.zip
+            dist/*.exe
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: SeqForge ${{ steps.version.outputs.version }}
+          generate_release_notes: true
+          files: |
+            dist/*.zip
+            dist/*.exe

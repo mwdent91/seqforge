@@ -12,6 +12,10 @@ https://github.com/cmoscy/seqforge
 
 ## Install
 
+**Windows, without building:** download `SeqForge-<version>-setup.exe` from the [latest release](../../releases/latest) and run it. It installs for your user only (no administrator rights), and SeqForge tells you when a newer version is out (**Help → Check for Updates…**). Windows may warn that the installer is unrecognized: **More info → Run anyway**. Maintainers: see [docs/releasing.md](docs/releasing.md).
+
+### Building from source
+
 **Prerequisites:** Rust toolchain via [rustup](https://rustup.rs). The repo pins Rust **1.95.0** in [rust-toolchain.toml](rust-toolchain.toml); rustup installs it automatically on first `cargo` invocation. On Linux you also need the usual GUI build packages (see CI). On Windows, rustup's default MSVC toolchain needs the Visual C++ build tools.
 
 ```bash
